@@ -220,6 +220,7 @@ type BallSelection
     | Ball_Disco
     | Ball_Golf
     | Ball_TieDye
+    | Ball_Twisted
 
 
 encodeBall : BallSelection -> Json.Decode.Value
@@ -252,6 +253,9 @@ encodeBall ball =
 
             Ball_TieDye ->
                 "tie-dye"
+
+            Ball_Twisted ->
+                "twisted"
 
 
 decodeBall : Json.Decode.Decoder BallSelection
@@ -287,6 +291,9 @@ decodeBall =
                     "tie-dye" ->
                         Json.Decode.succeed Ball_TieDye
 
+                    "twisted" ->
+                        Json.Decode.succeed Ball_Twisted
+
                     _ ->
                         Json.Decode.fail "Unknown ball"
             )
@@ -303,6 +310,7 @@ allBalls =
     , Ball_Disco
     , Ball_Golf
     , Ball_TieDye
+    , Ball_Twisted
     ]
 
 
@@ -350,6 +358,7 @@ type alias Assets =
     , ballDisco : BallAssets
     , ballGolf : BallAssets
     , ballTieDye : BallAssets
+    , ballTwisted : BallAssets
 
     --
     , pickupMysteryMesh : Scene3d.Mesh.Textured Physics.BodyCoordinates
@@ -437,10 +446,11 @@ getBalls :
         , ballDisco : BallAssets
         , ballGolf : BallAssets
         , ballTieDye : BallAssets
+        , ballTwisted : BallAssets
         }
 getBalls =
     Task.map5
-        (\ballOriginal ballSplitMiddle ballPoke ballBanana ( ballBeach, ballDisco, ( ballGolf, ballTieDye ) ) ->
+        (\ballOriginal ballSplitMiddle ballPoke ballBanana ( ballBeach, ballDisco, ( ballGolf, ballTieDye, ballTwisted ) ) ->
             { ballOriginal = ballOriginal
             , ballSplitMiddle = ballSplitMiddle
             , ballPoke = ballPoke
@@ -449,17 +459,19 @@ getBalls =
             , ballDisco = ballDisco
             , ballGolf = ballGolf
             , ballTieDye = ballTieDye
+            , ballTwisted = ballTwisted
             }
         )
         (getBall "ball")
         (getBall "ball_split_middle")
         (getBall "ball_poke")
         getBallBanana
-        (Task.map4 (\a b c d -> ( a, b, ( c, d ) ))
+        (Task.map5 (\a b c d e -> ( a, b, ( c, d, e ) ))
             (getBall "ball_beach")
             getBallDisco
             getBallGolf
             (getBall "ball_tiedye")
+            (getBall "ball_twisted2")
         )
 
 
@@ -806,6 +818,7 @@ type Msg
               , ballDisco : BallAssets
               , ballGolf : BallAssets
               , ballTieDye : BallAssets
+              , ballTwisted : BallAssets
               }
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
@@ -871,6 +884,7 @@ update msg model =
                             , ballDisco = ballAssets.ballDisco
                             , ballGolf = ballAssets.ballGolf
                             , ballTieDye = ballAssets.ballTieDye
+                            , ballTwisted = ballAssets.ballTwisted
 
                             --
                             , pickupMysteryMesh = pickupMysteryMesh
@@ -2234,6 +2248,12 @@ viewBall assets selection =
                 assets.ballTieDye.material
                 assets.ballTieDye.mesh
                 assets.ballTieDye.shadow
+
+        Ball_Twisted ->
+            Scene3d.meshWithShadow
+                assets.ballTwisted.material
+                assets.ballTwisted.mesh
+                assets.ballTwisted.shadow
 
 
 viewSettings : Model -> Html Msg
