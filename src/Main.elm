@@ -306,6 +306,7 @@ type alias LoadedGame =
     , stage : Stage
     , ballSelection : BallSelection
     , ballPickup : Maybe ( PointFrame, ( Float, Bool ), BallSelection )
+    , elapsedTime : Duration
     }
 
 
@@ -851,6 +852,7 @@ update msg model =
                                 , remainingTime = initTimer
                                 , ballSelection = Ball_Split
                                 , ballPickup = Nothing
+                                , elapsedTime = Duration.seconds 0
                                 }
                       }
                     , Cmd.none
@@ -914,7 +916,7 @@ update msg model =
                 Loaded game ->
                     case game.stage of
                         MainMenu ->
-                            ( model, Cmd.none )
+                            ( { model | game = Loaded { game | elapsedTime = Quantity.plus delta game.elapsedTime } }, Cmd.none )
 
                         Playing TimeRanOut ->
                             ( { model
@@ -922,6 +924,7 @@ update msg model =
                                     Loaded
                                         { game
                                             | ballPickup = animateBallPickup delta game.ballPickup
+                                            , elapsedTime = Quantity.plus delta game.elapsedTime
                                         }
                               }
                             , Cmd.none
@@ -933,6 +936,7 @@ update msg model =
                                     Loaded
                                         { game
                                             | ballPickup = animateBallPickup delta game.ballPickup
+                                            , elapsedTime = Quantity.plus delta game.elapsedTime
                                         }
                               }
                             , Cmd.none
@@ -955,6 +959,7 @@ update msg model =
                                             { game
                                                 | stage = Playing TimeRanOut
                                                 , ballPickup = animateBallPickup delta game.ballPickup
+                                                , elapsedTime = Quantity.plus delta game.elapsedTime
                                             }
                                   }
                                 , Cmd.batch
@@ -1010,6 +1015,7 @@ update msg model =
                                             { nextGame
                                                 | remainingTime = game.remainingTime |> Quantity.minus delta
                                                 , ballPickup = animateBallPickup delta game.ballPickup
+                                                , elapsedTime = Quantity.plus delta game.elapsedTime
                                             }
 
                                     finalModel =
@@ -1495,6 +1501,7 @@ initNewGame model game =
                 , remainingTime = initTimer
                 , ballSelection = game.ballSelection
                 , ballPickup = ballPickup
+                , elapsedTime = game.elapsedTime
                 }
       }
     , playSound
@@ -2087,7 +2094,13 @@ viewBallSelection game =
             , entities =
                 [ viewBall game.assets game.ballSelection
                     |> Scene3d.scaleAbout Point3d.origin 1.25
-                    |> Scene3d.placeIn Frame3d.atOrigin
+                    |> Scene3d.placeIn
+                        (Frame3d.atOrigin
+                            |> Frame3d.rotateAround Axis3d.z
+                                ((Duration.inMilliseconds game.elapsedTime / 40)
+                                    |> Angle.degrees
+                                )
+                        )
                 ]
             }
         , Html.button
