@@ -217,6 +217,7 @@ type BallSelection
     | Ball_Banana
     | Ball_Pinball
     | Ball_Beach
+    | Ball_Disco
 
 
 encodeBall : BallSelection -> Json.Decode.Value
@@ -240,6 +241,9 @@ encodeBall ball =
 
             Ball_Beach ->
                 "beach"
+
+            Ball_Disco ->
+                "disco"
 
 
 decodeBall : Json.Decode.Decoder BallSelection
@@ -266,6 +270,9 @@ decodeBall =
                     "beach" ->
                         Json.Decode.succeed Ball_Beach
 
+                    "disco" ->
+                        Json.Decode.succeed Ball_Disco
+
                     _ ->
                         Json.Decode.fail "Unknown ball"
             )
@@ -279,6 +286,7 @@ allBalls =
     , Ball_Banana
     , Ball_Pinball
     , Ball_Beach
+    , Ball_Disco
     ]
 
 
@@ -322,6 +330,7 @@ type alias Assets =
     , ballPoke : BallAssets
     , ballBanana : ( BallAssets, BallAssets )
     , ballBeach : BallAssets
+    , ballDisco : BallAssets
 
     --
     , pickupMysteryMesh : Scene3d.Mesh.Textured Physics.BodyCoordinates
@@ -406,22 +415,27 @@ getBalls :
         , ballPoke : BallAssets
         , ballBanana : ( BallAssets, BallAssets )
         , ballBeach : BallAssets
+        , ballDisco : BallAssets
         }
 getBalls =
     Task.map5
-        (\ballOriginal ballSplitMiddle ballPoke ballBanana ballBeach ->
+        (\ballOriginal ballSplitMiddle ballPoke ballBanana ( ballBeach, ballDisco ) ->
             { ballOriginal = ballOriginal
             , ballSplitMiddle = ballSplitMiddle
             , ballPoke = ballPoke
             , ballBanana = ballBanana
             , ballBeach = ballBeach
+            , ballDisco = ballDisco
             }
         )
         (getBall "ball")
         (getBall "ball_split_middle")
         (getBall "ball_poke")
         getBallBanana
-        (getBall "ball_beach")
+        (Task.map2 Tuple.pair
+            (getBall "ball_beach")
+            getBallDisco
+        )
 
 
 getBall : String -> Task String BallAssets
@@ -437,6 +451,23 @@ getBall name =
         (Scene3d.Material.load ("assets/" ++ name ++ ".png")
             |> Task.mapError (\_ -> "Failed to load texture")
         )
+
+
+getBallDisco : Task String BallAssets
+getBallDisco =
+    Task.map
+        (\mesh ->
+            { mesh = mesh
+            , shadow = Scene3d.Mesh.shadow mesh
+            , material =
+                Scene3d.Material.pbr
+                    { baseColor = Color.white
+                    , roughness = 0.3
+                    , metallic = 1
+                    }
+            }
+        )
+        (getMesh "ball_disco")
 
 
 getBallBanana : Task String ( BallAssets, BallAssets )
@@ -730,6 +761,7 @@ type Msg
               , ballPoke : BallAssets
               , ballBanana : ( BallAssets, BallAssets )
               , ballBeach : BallAssets
+              , ballDisco : BallAssets
               }
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
@@ -782,16 +814,17 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        AssetsLoaded (Ok ( { ballOriginal, ballSplitMiddle, ballPoke, ballBanana, ballBeach }, pickupMysteryMesh, goalRingMesh )) ->
+        AssetsLoaded (Ok ( ballAssets, pickupMysteryMesh, goalRingMesh )) ->
             case model.game of
                 Loading ->
                     let
                         assets =
-                            { ballOriginal = ballOriginal
-                            , ballSplitMiddle = ballSplitMiddle
-                            , ballBanana = ballBanana
-                            , ballPoke = ballPoke
-                            , ballBeach = ballBeach
+                            { ballOriginal = ballAssets.ballOriginal
+                            , ballSplitMiddle = ballAssets.ballSplitMiddle
+                            , ballBanana = ballAssets.ballBanana
+                            , ballPoke = ballAssets.ballPoke
+                            , ballBeach = ballAssets.ballBeach
+                            , ballDisco = ballAssets.ballDisco
                             , pickupMysteryMesh = pickupMysteryMesh
                             , pickupMysteryShadow = Scene3d.Mesh.shadow pickupMysteryMesh
                             , goalRingMesh = goalRingMesh
@@ -2123,6 +2156,12 @@ viewBall assets selection =
                 assets.ballBeach.material
                 assets.ballBeach.mesh
                 assets.ballBeach.shadow
+
+        Ball_Disco ->
+            Scene3d.meshWithShadow
+                assets.ballDisco.material
+                assets.ballDisco.mesh
+                assets.ballDisco.shadow
 
 
 viewSettings : Model -> Html Msg
