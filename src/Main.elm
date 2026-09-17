@@ -1,5 +1,16 @@
-port module Main exposing (BallSelection, DeviceOrientation, Flags, Game, Id, Model, Msg, Settings, main)
+port module Main exposing
+    ( BallSelection
+    , DeviceOrientation
+    , Flags
+    , Game
+    , Id
+    , Model
+    , Msg
+    , Settings
+    , main
+    )
 
+import Acceleration
 import Angle
 import Axis3d
 import Block3d exposing (Block3d)
@@ -7,7 +18,7 @@ import Browser
 import Browser.Dom
 import Browser.Events
 import Camera3d
-import Color
+import Color exposing (Color)
 import Css
 import Density
 import Direction3d
@@ -21,7 +32,8 @@ import Json.Decode
 import Json.Encode
 import Length
 import LineSegment3d
-import LuminousFlux
+import Luminance
+import LuminousFlux exposing (LuminousFlux)
 import Obj.Decode
 import Physics exposing (onEarth)
 import Physics.Material
@@ -29,14 +41,23 @@ import Physics.Shape
 import Pixels
 import Plane3d
 import Point3d exposing (Point3d)
+import Polyline3d
 import Process
 import Quantity
 import Random
 import Scene3d
+import Scene3d.Environment
 import Scene3d.Light
 import Scene3d.Material
 import Scene3d.Mesh
+import Scene3d.Particles
+import Scene3d.Particles.Emit
+import Scene3d.Particles.Force
+import Scene3d.Particles.Life
+import Scene3d.Particles.Start
+import Scene3d.Particles.Value
 import Set exposing (Set)
+import Speed
 import Sphere3d exposing (Sphere3d)
 import Task exposing (Task)
 import Timestep exposing (Timestep)
@@ -221,6 +242,7 @@ type BallSelection
     | Ball_Golf
     | Ball_TieDye
     | Ball_Twisted
+    | Ball_Atom
 
 
 encodeBall : BallSelection -> Json.Decode.Value
@@ -256,6 +278,9 @@ encodeBall ball =
 
             Ball_Twisted ->
                 "twisted"
+
+            Ball_Atom ->
+                "atom"
 
 
 decodeBall : Json.Decode.Decoder BallSelection
@@ -294,6 +319,9 @@ decodeBall =
                     "twisted" ->
                         Json.Decode.succeed Ball_Twisted
 
+                    "atom" ->
+                        Json.Decode.succeed Ball_Atom
+
                     _ ->
                         Json.Decode.fail "Unknown ball"
             )
@@ -311,6 +339,7 @@ allBalls =
     , Ball_Golf
     , Ball_TieDye
     , Ball_Twisted
+    , Ball_Atom
     ]
 
 
@@ -319,10 +348,13 @@ type alias LoadedGame =
     , bodies : List ( Id, Physics.Body )
     , contacts : Physics.Contacts Id
     , timestep : Timestep
-    , floors : List (Scene3d.Entity Physics.WorldCoordinates)
+    , floors : List (Scene3d.Entity () Physics.WorldCoordinates)
     , floorCount : Int
     , keysDown : Set String
     , assets : Assets
+    , context : Scene3d.Context
+    , goalParticles : Scene3d.Particles.Particles Physics.WorldCoordinates
+    , cubeMap : Scene3d.Environment.Environment Physics.WorldCoordinates
     , currentGoal : ( PointFrame, Float )
     , upcomingGoals : List PointFrame
     , previousGoals : List ( PointFrame, Float, Duration )
@@ -427,28 +459,99 @@ init { initialSeed, width, height, savedSettings, bestScore, tiltSupported } =
       , tiltControlsEnabled = settings.tiltControlsEnabled
       , ballsUnlocked = settings.ballsUnlocked
       }
-    , Task.map3 (\a b c -> ( a, b, c ))
-        getBalls
-        (getMesh "pickup_mystery")
-        (getMesh "goal_ring")
+    , Scene3d.init
+        |> Task.mapError (\_ -> "Couldn't initialize WebGPU")
+        |> Task.andThen
+            (\context ->
+                Task.map5 (\a b c d e -> ( ( ( context, e ), d, a ), b, c ))
+                    (getBalls context)
+                    (getMesh "pickup_mystery"
+                        |> Task.andThen
+                            (\mesh ->
+                                Scene3d.Mesh.upload context mesh
+                                    |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                            )
+                    )
+                    (getMesh "goal_ring"
+                        |> Task.andThen
+                            (\mesh ->
+                                Scene3d.Mesh.upload context mesh
+                                    |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                            )
+                    )
+                    (loadCubeMap context)
+                    (initGoalMadeParticles context)
+            )
         |> Task.attempt AssetsLoaded
     )
 
 
-getBalls :
-    Task
-        String
-        { ballOriginal : BallAssets
-        , ballSplitMiddle : BallAssets
-        , ballPoke : BallAssets
-        , ballBanana : ( BallAssets, BallAssets )
-        , ballBeach : BallAssets
-        , ballDisco : BallAssets
-        , ballGolf : BallAssets
-        , ballTieDye : BallAssets
-        , ballTwisted : BallAssets
+initGoalMadeParticles : Scene3d.Context -> Task String (Scene3d.Particles.Particles Physics.WorldCoordinates)
+initGoalMadeParticles context =
+    Scene3d.Particles.create context
+        { maxParticles = 8000
+        , effect = winParticles Point3d.origin
         }
-getBalls =
+        |> Task.mapError (\_ -> "Failed to initialize particles")
+
+
+winParticles : Point3d Length.Meters coordinates -> Scene3d.Particles.Effect coordinates
+winParticles p =
+    Scene3d.Particles.effect
+        { rate = 100
+        , emitter = Scene3d.Particles.Emit.point p
+        , start =
+            [ Scene3d.Particles.Start.lifetime (Scene3d.Particles.Value.between (Duration.seconds 1.5) (Duration.seconds 2.5))
+            , Scene3d.Particles.Start.size (Scene3d.Particles.Value.between (Length.meters 0.02) (Length.meters 0.04))
+            , Scene3d.Particles.Start.velocityInCone
+                { direction = Direction3d.positiveZ
+                , angle = Angle.degrees 30
+                , speed = Scene3d.Particles.Value.between (Speed.metersPerSecond 2.8) (Speed.metersPerSecond 6)
+                }
+            ]
+        , forces =
+            [ Scene3d.Particles.Force.gravity (Vector3d.xyz Quantity.zero Quantity.zero (Acceleration.metersPerSecondSquared -9.81))
+            , Scene3d.Particles.Force.drag 0.4
+            ]
+        , overLifetime =
+            [ -- cooling down
+              Scene3d.Particles.Life.color [ ( 0, Color.rgb 1 0.88 0.63 ), ( 1, Color.rgb 1 0.51 0.08 ) ]
+            , Scene3d.Particles.Life.opacity [ ( 0, 1 ), ( 0.5, 0.75 ), ( 1, 0 ) ]
+            ]
+        }
+
+
+loadCubeMap : Scene3d.Context -> Task String (Scene3d.Environment.Environment Physics.WorldCoordinates)
+loadCubeMap context =
+    Scene3d.Environment.loadCubeMap context
+        { upDirection = Direction3d.positiveZ
+        , luminance = Luminance.nits 50
+        , positiveX = "assets/cubemap/posx.jpg"
+        , negativeX = "assets/cubemap/negx.jpg"
+        , positiveY = "assets/cubemap/posy.jpg"
+        , negativeY = "assets/cubemap/negy.jpg"
+        , positiveZ = "assets/cubemap/posz.jpg"
+        , negativeZ = "assets/cubemap/negz.jpg"
+        }
+        |> Task.mapError (\_ -> "Failed to load skybox")
+
+
+getBalls :
+    Scene3d.Context
+    ->
+        Task
+            String
+            { ballOriginal : BallAssets
+            , ballSplitMiddle : BallAssets
+            , ballPoke : BallAssets
+            , ballBanana : ( BallAssets, BallAssets )
+            , ballBeach : BallAssets
+            , ballDisco : BallAssets
+            , ballGolf : BallAssets
+            , ballTieDye : BallAssets
+            , ballTwisted : BallAssets
+            }
+getBalls context =
     Task.map5
         (\ballOriginal ballSplitMiddle ballPoke ballBanana ( ballBeach, ballDisco, ( ballGolf, ballTieDye, ballTwisted ) ) ->
             { ballOriginal = ballOriginal
@@ -462,40 +565,145 @@ getBalls =
             , ballTwisted = ballTwisted
             }
         )
-        (getBall "ball")
-        (getBall "ball_split_middle")
-        (getBall "ball_poke")
-        getBallBanana
+        (getBall context "ball")
+        (getBall context "ball_split_middle")
+        (getBall2 context "ball_poke"
+            |> Task.map
+                (\ball ->
+                    { mesh = ball.mesh
+                    , shadow = ball.shadow
+                    , material =
+                        Scene3d.Material.texturedMetal
+                            { baseColor = ball.texture
+                            , roughness = Scene3d.Material.constant 0.75
+                            }
+                            |> Scene3d.Material.withClearcoat
+                                { strength = 0.9
+                                , roughness = 0.1
+                                }
+                    }
+                )
+        )
+        (getBallBanana context)
         (Task.map5 (\a b c d e -> ( a, b, ( c, d, e ) ))
-            (getBall "ball_beach")
-            getBallDisco
-            getBallGolf
-            (getBall "ball_tiedye")
-            (getBall "ball_twisted2")
+            (getBall2 context "ball_beach"
+                |> Task.map
+                    (\ball ->
+                        { mesh = ball.mesh
+                        , shadow = ball.shadow
+                        , material =
+                            Scene3d.Material.texturedNonmetal
+                                { baseColor = ball.texture
+                                , roughness = Scene3d.Material.constant 0
+                                }
+                                |> Scene3d.Material.withClearcoat
+                                    { strength = 1
+                                    , roughness = 1
+                                    }
+                        }
+                    )
+            )
+            (getBallDisco context)
+            (getBallGolf context)
+            (getBall2 context "ball_tiedye"
+                |> Task.map
+                    (\ball ->
+                        { mesh = ball.mesh
+                        , shadow = ball.shadow
+                        , material =
+                            Scene3d.Material.texturedNonmetal
+                                { baseColor = ball.texture
+                                , roughness = Scene3d.Material.constant 0.5
+                                }
+                                |> Scene3d.Material.withClearcoat
+                                    { strength = 0.8
+                                    , roughness = 0.5
+                                    }
+                        }
+                    )
+            )
+            (getBall2 context "ball_twisted2"
+                |> Task.map
+                    (\ball ->
+                        { mesh = ball.mesh
+                        , shadow = ball.shadow
+                        , material =
+                            Scene3d.Material.texturedMetal
+                                { baseColor = ball.texture
+                                , roughness = Scene3d.Material.constant 0.5
+                                }
+
+                        -- |> Scene3d.Material.withClearcoat
+                        --     { strength = 0.8
+                        --     , roughness = 0.5
+                        --     }
+                        }
+                    )
+            )
         )
 
 
-getBall : String -> Task String BallAssets
-getBall name =
+getBall : Scene3d.Context -> String -> Task String BallAssets
+getBall context name =
     Task.map2
-        (\mesh texture ->
+        (\( mesh, shadow ) texture ->
             { mesh = mesh
-            , shadow = Scene3d.Mesh.shadow mesh
+            , shadow = shadow
             , material = Scene3d.Material.texturedMatte texture
             }
         )
-        (getMesh name)
-        (Scene3d.Material.load ("assets/" ++ name ++ ".png")
+        (getMesh name
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
+        (Scene3d.Material.load context ("assets/" ++ name ++ ".png")
             |> Task.mapError (\_ -> "Failed to load texture")
         )
 
 
-getBallDisco : Task String BallAssets
-getBallDisco =
-    Task.map
-        (\mesh ->
+getBall2 :
+    Scene3d.Context
+    -> String
+    ->
+        Task
+            String
+            { mesh : Scene3d.Mesh.Textured Physics.BodyCoordinates
+            , shadow : Scene3d.Mesh.Shadow Physics.BodyCoordinates
+            , texture : Scene3d.Material.Texture value
+            }
+getBall2 context name =
+    Task.map2
+        (\( mesh, shadow ) texture ->
             { mesh = mesh
-            , shadow = Scene3d.Mesh.shadow mesh
+            , shadow = shadow
+            , texture = texture
+            }
+        )
+        (getMesh name
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
+        (Scene3d.Material.load context ("assets/" ++ name ++ ".png")
+            |> Task.mapError (\_ -> "Failed to load texture")
+        )
+
+
+getBallDisco : Scene3d.Context -> Task String BallAssets
+getBallDisco context =
+    Task.map
+        (\( mesh, meshShadow ) ->
+            { mesh = mesh
+            , shadow = meshShadow
             , material =
                 Scene3d.Material.pbr
                     { baseColor = Color.white
@@ -504,46 +712,84 @@ getBallDisco =
                     }
             }
         )
-        (getMesh "ball_disco")
+        (getMesh "ball_disco"
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
 
 
-getBallGolf : Task String BallAssets
-getBallGolf =
+getBallGolf : Scene3d.Context -> Task String BallAssets
+getBallGolf context =
     Task.map
-        (\mesh ->
+        (\( mesh, meshShadow ) ->
             { mesh = mesh
-            , shadow = Scene3d.Mesh.shadow mesh
+            , shadow = meshShadow
             , material =
                 Scene3d.Material.pbr
                     { baseColor = Color.white
                     , roughness = 0.1
                     , metallic = 0
                     }
+                    |> Scene3d.Material.withClearcoat
+                        { strength = 1
+                        , roughness = 1
+                        }
             }
         )
-        (getMesh "ball_golf")
+        (getMesh "ball_golf"
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
 
 
-getBallBanana : Task String ( BallAssets, BallAssets )
-getBallBanana =
+getBallBanana : Scene3d.Context -> Task String ( BallAssets, BallAssets )
+getBallBanana context =
     Task.map4
-        (\meshOuter textureOuter meshInner textureInner ->
+        (\( meshOuter, meshOuterShadow ) textureOuter ( meshInner, meshInnerShadow ) textureInner ->
             ( { mesh = meshOuter
-              , shadow = Scene3d.Mesh.shadow meshOuter
-              , material = Scene3d.Material.texturedMatte textureOuter
+              , shadow =
+                    meshOuterShadow
+              , material =
+                    Scene3d.Material.texturedMatte textureOuter
               }
             , { mesh = meshInner
-              , shadow = Scene3d.Mesh.shadow meshInner
+              , shadow = meshInnerShadow
               , material = Scene3d.Material.texturedMatte textureInner
               }
             )
         )
-        (getMesh "ball_banana_outer")
-        (Scene3d.Material.load "assets/ball_banana_outer.png"
+        (getMesh "ball_banana_outer"
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
+        (Scene3d.Material.load context "assets/ball_banana_outer.png"
             |> Task.mapError (\_ -> "Failed to load texture")
         )
-        (getMesh "ball_banana_inner")
-        (Scene3d.Material.load "assets/ball_banana_inner.png"
+        (getMesh "ball_banana_inner"
+            |> Task.andThen
+                (\mesh ->
+                    Task.map2 Tuple.pair
+                        (Scene3d.Mesh.upload context mesh)
+                        (Scene3d.Mesh.uploadShadow context (Scene3d.Mesh.shadow mesh))
+                        |> Task.mapError (\_ -> "Error uploading meshes to GPU")
+                )
+        )
+        (Scene3d.Material.load context "assets/ball_banana_inner.png"
             |> Task.mapError (\_ -> "Failed to load texture")
         )
 
@@ -600,7 +846,7 @@ nextFloor :
     Int
     -> Random.Seed
     ->
-        { entity : Scene3d.Entity Physics.WorldCoordinates
+        { entity : Scene3d.Entity () Physics.WorldCoordinates
         , bodies : List ( Id, Physics.Body )
         , floorCount : Int
         , seed : Random.Seed
@@ -810,16 +1056,19 @@ type Msg
     = AssetsLoaded
         (Result
             String
-            ( { ballOriginal : BallAssets
-              , ballSplitMiddle : BallAssets
-              , ballPoke : BallAssets
-              , ballBanana : ( BallAssets, BallAssets )
-              , ballBeach : BallAssets
-              , ballDisco : BallAssets
-              , ballGolf : BallAssets
-              , ballTieDye : BallAssets
-              , ballTwisted : BallAssets
-              }
+            ( ( ( Scene3d.Context, Scene3d.Particles.Particles Physics.WorldCoordinates )
+              , Scene3d.Environment.Environment Physics.WorldCoordinates
+              , { ballOriginal : BallAssets
+                , ballSplitMiddle : BallAssets
+                , ballPoke : BallAssets
+                , ballBanana : ( BallAssets, BallAssets )
+                , ballBeach : BallAssets
+                , ballDisco : BallAssets
+                , ballGolf : BallAssets
+                , ballTieDye : BallAssets
+                , ballTwisted : BallAssets
+                }
+              )
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
             , Scene3d.Mesh.Textured Physics.BodyCoordinates
             )
@@ -871,7 +1120,7 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        AssetsLoaded (Ok ( ballAssets, pickupMysteryMesh, goalRingMesh )) ->
+        AssetsLoaded (Ok ( ( ( context, goalParticles ), cubeMap, ballAssets ), pickupMysteryMesh, goalRingMesh )) ->
             case model.game of
                 Loading ->
                     let
@@ -904,6 +1153,9 @@ update msg model =
                                 , floorCount = 0
                                 , keysDown = Set.empty
                                 , assets = assets
+                                , context = context
+                                , cubeMap = cubeMap
+                                , goalParticles = goalParticles
                                 , currentGoal =
                                     ( Frame3d.atOrigin
                                     , 0
@@ -1531,6 +1783,9 @@ initNewGame model game =
                 , floorCount = fl8.floorCount
                 , keysDown = Set.empty
                 , assets = game.assets
+                , context = game.context
+                , goalParticles = game.goalParticles
+                , cubeMap = game.cubeMap
                 , currentGoal =
                     let
                         ( holeX, holeY ) =
@@ -2127,20 +2382,23 @@ viewBallSelection game =
             [ Html.Events.onClick UserSelectedPreviousBall
             ]
             [ Html.text "◀" ]
-        , Scene3d.custom
+        , Scene3d.custom game.context
             { lights =
-                Scene3d.twoLights
-                    (Scene3d.Light.point (Scene3d.Light.castsShadows True)
-                        { chromaticity = Scene3d.Light.sunlight
-                        , intensity = LuminousFlux.lumens 5000
-                        , position = Point3d.meters 2 3 3
-                        }
-                    )
-                    (goalLight ( Frame3d.atPoint (Point3d.meters 0 0 -4), 0 ))
+                Scene3d.lights
+                    { shadowCasters =
+                        [ Scene3d.Light.point (Scene3d.Light.castsShadows True)
+                            { chromaticity = Scene3d.Light.sunlight
+                            , intensity = LuminousFlux.lumens 5000
+                            , position = Point3d.meters 2 3 3
+                            }
+                        ]
+                    , others = []
+                    }
+                    |> Scene3d.withEnvironment game.cubeMap
             , exposure = Scene3d.exposureValue 4
             , toneMapping = Scene3d.hableFilmicToneMapping
             , whiteBalance = Scene3d.Light.daylight
-            , antialiasing = Scene3d.noAntialiasing
+            , antialiasing = Scene3d.supersampling 4
             , dimensions = ( Pixels.int 80, Pixels.int 80 )
             , camera =
                 Camera3d.lookAt
@@ -2153,7 +2411,7 @@ viewBallSelection game =
             , clipDepth = Length.millimeters 2
             , background = Scene3d.transparentBackground
             , entities =
-                [ viewBall game.assets game.ballSelection
+                [ viewBall game.assets game.ballSelection game.elapsedTime
                     |> Scene3d.scaleAbout Point3d.origin 1.25
                     |> Scene3d.placeIn
                         (Frame3d.atOrigin
@@ -2162,6 +2420,12 @@ viewBallSelection game =
                                     |> Angle.degrees
                                 )
                         )
+                , Scene3d.quad
+                    (Scene3d.Material.matte (Color.rgb 1 0.8 1))
+                    (Point3d.meters -25 -25 -2)
+                    (Point3d.meters 25 -25 -2)
+                    (Point3d.meters 25 25 -2)
+                    (Point3d.meters -25 25 -2)
                 ]
             }
         , Html.button
@@ -2171,8 +2435,8 @@ viewBallSelection game =
         ]
 
 
-viewBall : Assets -> BallSelection -> Scene3d.Entity Physics.BodyCoordinates
-viewBall assets selection =
+viewBall : Assets -> BallSelection -> Duration -> Scene3d.Entity () Physics.BodyCoordinates
+viewBall assets selection dur =
     case selection of
         Ball_Original ->
             Scene3d.meshWithShadow
@@ -2194,7 +2458,7 @@ viewBall assets selection =
 
         Ball_Banana ->
             let
-                ( _, inner ) =
+                ( outer, inner ) =
                     assets.ballBanana
             in
             Scene3d.group
@@ -2202,24 +2466,34 @@ viewBall assets selection =
                     inner.material
                     inner.mesh
                     inner.shadow
-
-                -- , Scene3d.meshWithShadow
-                --     outer.material
-                --     outer.mesh
-                --     outer.shadow
-                , Scene3d.sphereWithShadow
-                    (Scene3d.Material.matte (Color.rgba 1 1 1 0.5))
-                    (Sphere3d.atOrigin
-                        (Length.meters 1)
+                , Scene3d.meshWithShadow
+                    (outer.material
+                        |> Scene3d.Material.withTransmission 1
+                        |> Scene3d.Material.withIndexOfRefraction 1.5
+                        |> Scene3d.Material.withVolume
+                            { thickness = Length.centimeters 1
+                            , color = Color.white
+                            , distance = Length.meters 1
+                            }
+                        |> Scene3d.Material.withSpecular
+                            { strength = 0.2
+                            , color = Color.white
+                            }
                     )
+                    outer.mesh
+                    outer.shadow
                 ]
 
         Ball_Pinball ->
             Scene3d.sphereWithShadow
                 (Scene3d.Material.metal
                     { baseColor = Color.rgb 1 1 1
-                    , roughness = 0.4
+                    , roughness = 0.9
                     }
+                    |> Scene3d.Material.withAnisotropy
+                        { strength = 0.8
+                        , rotation = Angle.degrees 0
+                        }
                 )
                 (Sphere3d.atOrigin
                     (Length.meters 1)
@@ -2254,6 +2528,151 @@ viewBall assets selection =
                 assets.ballTwisted.material
                 assets.ballTwisted.mesh
                 assets.ballTwisted.shadow
+
+        Ball_Atom ->
+            Scene3d.group
+                [ Scene3d.sphereWithShadow
+                    (Scene3d.Material.nonmetal
+                        { baseColor = Color.red
+                        , roughness = 0.9
+                        }
+                    )
+                    (Sphere3d.atPoint
+                        (Point3d.meters 0 -0.1 0)
+                        (Length.meters 0.125)
+                    )
+                , Scene3d.sphereWithShadow
+                    (Scene3d.Material.nonmetal
+                        { baseColor = Color.red
+                        , roughness = 0.9
+                        }
+                    )
+                    (Sphere3d.atPoint
+                        (Point3d.meters 0 0.1 0)
+                        (Length.meters 0.125)
+                    )
+                , Scene3d.sphereWithShadow
+                    (Scene3d.Material.nonmetal
+                        { baseColor = Color.yellow
+                        , roughness = 0.9
+                        }
+                    )
+                    (Sphere3d.atPoint
+                        (Point3d.meters 0.1 0 0)
+                        (Length.meters 0.125)
+                    )
+                , Scene3d.sphereWithShadow
+                    (Scene3d.Material.nonmetal
+                        { baseColor = Color.yellow
+                        , roughness = 0.9
+                        }
+                    )
+                    (Sphere3d.atPoint
+                        (Point3d.meters -0.1 0 0)
+                        (Length.meters 0.125)
+                    )
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        (((Duration.inMilliseconds dur / 5) + 77)
+                            |> Angle.degrees
+                        )
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        (((Duration.inMilliseconds dur / 5) + 33)
+                            |> Angle.degrees
+                        )
+                    |> Scene3d.rotateAround Axis3d.x (Angle.degrees 120)
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        ((Duration.inMilliseconds dur / 5)
+                            |> Angle.degrees
+                        )
+                    |> Scene3d.rotateAround Axis3d.x (Angle.degrees 240)
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        ((Duration.inMilliseconds dur / 5)
+                            |> Angle.degrees
+                        )
+                    |> Scene3d.rotateAround Axis3d.y (Angle.degrees 240)
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        (((Duration.inMilliseconds dur / 5) + 113)
+                            |> Angle.degrees
+                        )
+                    |> Scene3d.rotateAround Axis3d.y (Angle.degrees 111)
+                , Scene3d.group
+                    [ Scene3d.sphereWithShadow
+                        (Scene3d.Material.nonmetal
+                            { baseColor = Color.blue
+                            , roughness = 0.9
+                            }
+                        )
+                        (Sphere3d.atPoint
+                            (Point3d.meters 0.8 0 0)
+                            (Length.meters 0.05)
+                        )
+                    ]
+                    |> Scene3d.rotateAround Axis3d.z
+                        (((Duration.inMilliseconds dur / 5) - 99)
+                            |> Angle.degrees
+                        )
+                    |> Scene3d.rotateAround Axis3d.y (Angle.degrees -99)
+                ]
 
 
 viewSettings : Model -> Html Msg
@@ -2408,53 +2827,25 @@ view3d model game =
                         |> Camera3d.eyePoint
                 }
     in
-    Scene3d.custom
+    Scene3d.custom game.context
         { lights =
-            case game.previousGoals of
-                [] ->
-                    Scene3d.twoLights
-                        mainLight
-                        (goalLight game.currentGoal)
-
-                [ one ] ->
-                    Scene3d.threeLights
-                        mainLight
-                        (goalLight game.currentGoal)
-                        (prevGoalLight one)
-
-                [ one, two ] ->
-                    Scene3d.fourLights
-                        mainLight
-                        (goalLight game.currentGoal)
-                        (prevGoalLight one)
-                        (prevGoalLight two)
-
-                [ one, two, three ] ->
-                    Scene3d.fiveLights
-                        mainLight
-                        (goalLight game.currentGoal)
-                        (prevGoalLight one)
-                        (prevGoalLight two)
-                        (prevGoalLightNoShadoow three)
-
-                one :: two :: three :: four :: _ ->
-                    Scene3d.sixLights
-                        mainLight
-                        (goalLight game.currentGoal)
-                        (prevGoalLight one)
-                        (prevGoalLight two)
-                        (prevGoalLightNoShadoow three)
-                        (prevGoalLightNoShadoow four)
+            Scene3d.lights
+                { shadowCasters =
+                    mainLight
+                        :: goalLight game.currentGoal
+                        :: List.map prevGoalLight game.previousGoals
+                , others = []
+                }
         , exposure = Scene3d.exposureValue 4
         , toneMapping = Scene3d.hableFilmicToneMapping
         , whiteBalance = Scene3d.Light.daylight
-        , antialiasing = Scene3d.noAntialiasing
+        , antialiasing = Scene3d.supersampling 4
         , dimensions = ( Pixels.int model.width, Pixels.int model.height )
         , camera = camera
         , clipDepth = Length.millimeters 2
         , background = Scene3d.backgroundColor Color.black
         , entities =
-            [ viewBall game.assets game.ballSelection
+            [ viewBall game.assets game.ballSelection game.elapsedTime
                 |> Scene3d.scaleAbout Point3d.origin 0.25
                 |> Scene3d.placeIn (Physics.frame game.player)
             , wallPosX
@@ -2485,7 +2876,7 @@ view3d model game =
                                     (Angle.degrees 30)
                             )
             ]
-                ++ List.map (viewGoal game.assets) game.previousGoals
+                ++ List.map (viewGoal game.assets game.goalParticles game.elapsedTime) game.previousGoals
                 ++ game.floors
         }
 
@@ -2535,7 +2926,7 @@ prevGoalLightNoShadoow ( frame, hue, life ) =
         }
 
 
-viewGimble : Point3d Length.Meters coordinates -> Scene3d.Entity coordinates
+viewGimble : Point3d Length.Meters coordinates -> Scene3d.Entity id coordinates
 viewGimble point =
     Scene3d.group
         [ Scene3d.lineSegment
@@ -2565,21 +2956,35 @@ viewGimble point =
         ]
 
 
-viewGoal : Assets -> ( PointFrame, Float, Duration ) -> Scene3d.Entity Physics.WorldCoordinates
-viewGoal assets ( frame, hue, life ) =
+viewGoal : Assets -> Scene3d.Particles.Particles Physics.WorldCoordinates -> Duration -> ( PointFrame, Float, Duration ) -> Scene3d.Entity () Physics.WorldCoordinates
+viewGoal assets particles elapsedTime ( frame, hue, life ) =
     let
         holeColor =
             Color.hsl hue 1.0 0.5
+
+        showParticles =
+            life
+                |> Quantity.lessThan goalLife
     in
-    Scene3d.mesh
-        (Scene3d.Material.matte holeColor)
-        assets.goalRingMesh
-        |> Scene3d.scaleAbout Point3d.origin (0.9 * (Duration.inSeconds life / Duration.inSeconds goalLife))
-        -- |> Scene3d.scaleAbout Point3d.origin 0.9
-        |> Scene3d.placeIn frame
+    Scene3d.group
+        [ Scene3d.mesh
+            (Scene3d.Material.matte holeColor)
+            assets.goalRingMesh
+            |> Scene3d.scaleAbout Point3d.origin (0.9 * (Duration.inSeconds life / Duration.inSeconds goalLife))
+            |> Scene3d.placeIn frame
+        , if showParticles then
+            Scene3d.particles (Scene3d.Particles.glowing (Luminance.nits 50))
+                particles
+                { deltaTime = Duration.seconds (Duration.inSeconds elapsedTime / 100)
+                , effect = winParticles (Frame3d.originPoint frame)
+                }
+
+          else
+            Scene3d.nothing
+        ]
 
 
-wallPosX : Scene3d.Entity Physics.WorldCoordinates
+wallPosX : Scene3d.Entity () Physics.WorldCoordinates
 wallPosX =
     -- Scene3d.quadWithShadow
     --     (Scene3d.Material.matte (Color.rgba 0.3 0.3 1 0.4))
@@ -2590,7 +2995,7 @@ wallPosX =
     Scene3d.nothing
 
 
-wallNegX : Float -> Scene3d.Entity Physics.WorldCoordinates
+wallNegX : Float -> Scene3d.Entity () Physics.WorldCoordinates
 wallNegX playerZ =
     Scene3d.quadWithShadow
         (Scene3d.Material.matte (Color.rgb 0.8 0.75 0.8))
@@ -2600,7 +3005,7 @@ wallNegX playerZ =
         (Point3d.meters (-maxExtent - 0.01) (maxExtent + 0.01) (10 + playerZ))
 
 
-wallPosY : Scene3d.Entity Physics.WorldCoordinates
+wallPosY : Scene3d.Entity () Physics.WorldCoordinates
 wallPosY =
     -- Scene3d.quadWithShadow
     --     (Scene3d.Material.matte (Color.rgba 0.3 0.3 1 0.4))
@@ -2611,7 +3016,7 @@ wallPosY =
     Scene3d.nothing
 
 
-wallNegY : Float -> Scene3d.Entity Physics.WorldCoordinates
+wallNegY : Float -> Scene3d.Entity () Physics.WorldCoordinates
 wallNegY playerZ =
     Scene3d.quadWithShadow
         (Scene3d.Material.matte (Color.rgb 0.75 0.75 0.8))

@@ -1,0 +1,35 @@
+{
+    "type": "package",
+    "name": "elm-explorations/webgl",
+    "summary": "Functional rendering with WebGL in Elm",
+    "license": "BSD-3-Clause",
+    "version": "1.1.3",
+    "exposed-modules": [
+        "WebGPU",
+        "WebGPU.Buffer",
+        "WebGPU.Layout",
+        "WebGPU.Texture",
+        "WebGPU.Sampler",
+        "WebGPU.Image",
+        "WebGPU.Shader",
+        "WebGPU.BindGroupLayout",
+        "WebGPU.BindGroup",
+        "WebGPU.PipelineLayout",
+        "WebGPU.RenderPipeline",
+        "WebGPU.ComputePipeline",
+        "WebGPU.RenderBundle",
+        "WebGPU.QuerySet",
+        "WebGPU.Command",
+        "WebGPU.RenderPass",
+        "WebGPU.ComputePass",
+        "WebGPU.Canvas"
+    ],
+    "elm-version": "0.19.0 <= v < 0.20.0",
+    "dependencies": {
+        "elm/bytes": "1.0.8 <= v < 2.0.0",
+        "elm/core": "1.0.0 <= v < 2.0.0",
+        "elm/html": "1.0.0 <= v < 2.0.0",
+        "elm/json": "1.0.0 <= v < 2.0.0"
+    },
+    "test-dependencies": {}
+}
