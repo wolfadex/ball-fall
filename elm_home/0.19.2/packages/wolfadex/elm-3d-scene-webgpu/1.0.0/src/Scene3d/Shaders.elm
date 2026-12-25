@@ -215,6 +215,14 @@ struct ReflectionProbe {
 
 const kReflectionProbeLevels = 5.0;
 
+fn reflectionProbeAt(index : u32) -> ReflectionProbe {
+    let probes = reflectionProbes;
+    if (index == 0u) { return probes[0]; }
+    if (index == 1u) { return probes[1]; }
+    if (index == 2u) { return probes[2]; }
+    return probes[3];
+}
+
 // The reflected light (in the units of the scene's light, like the
 // environment's) along a direction from a point, and how much of the
 // reflections of the environment and soft lights it replaces: 1 inside a
@@ -227,7 +235,8 @@ fn reflectionProbeLight(position : vec3f, direction : vec3f, roughness : f32) ->
     var bestWeight = 0.0;
     var bestVolume = 0.0;
     for (var i = 0u; i < count; i++) {
-        let probe = reflectionProbes[first + i];
+        // let probe = reflectionProbes[first + i];
+        let probe = reflectionProbeAt(first + i);
         let inside = min(position - probe.boxMin.xyz, probe.boxMax.xyz - position);
         let margin = min(inside.x, min(inside.y, inside.z));
         let weight = clamp(1.0 + margin / max(probe.position_fade.w, 1.0e-4), 0.0, 1.0);
@@ -243,6 +252,7 @@ fn reflectionProbeLight(position : vec3f, direction : vec3f, roughness : f32) ->
         return vec4f(0.0);
     }
     let probe = reflectionProbes[best];
+    // let probe = reflectionProbeAt(best);
     // where the reflection leaves the box
     let safe = select(direction, vec3f(1.0e-6), abs(direction) < vec3f(1.0e-6));
     let exits = max((probe.boxMax.xyz - position) / safe, (probe.boxMin.xyz - position) / safe);
@@ -738,28 +748,21 @@ fn csGiTrace(@builtin(global_invocation_id) id : vec3u) {
 }
 
 const kGiMaxRays = 256u;
-var<workgroup> giRayCache : array<vec4f, 256>;
-var<workgroup> giRayDirections : array<vec3f, 256>;
 
+// (no workgroup ray cache: indexing a workgroup array by the loop variable
+// makes Safari's shader compiler emit hundreds of nested bounds clamps,
+// exceeding Metal's 256 bracket-nesting limit, so every thread reads the rays
+// it needs directly)
 @compute @workgroup_size(8, 8, 1)
-fn csGiUpdate(@builtin(local_invocation_id) local : vec3u, @builtin(workgroup_id) groupId : vec3u, @builtin(local_invocation_index) index : u32) {
+fn csGiUpdate(@builtin(local_invocation_id) local : vec3u, @builtin(workgroup_id) groupId : vec3u) {
     let g = scene.gi;
     let probe = groupId.x;
-    // (the barrier needs every invocation, so they return after it)
-    let skip = probe >= giProbeCount() || giSettled();
+    if (probe >= giProbeCount() || giSettled()) {
+        return;
+    }
     let frame = giState[0];
     let rayCount = min(g.probes.w, kGiMaxRays);
     let rotation = giRotation(frame);
-    if (!skip) {
-        for (var r = index; r < rayCount; r += 64u) {
-            giRayCache[r] = textureLoad(giRays, vec2u(r, probe), 0);
-            giRayDirections[r] = rotation * giRayDirection(r, g.probes.w);
-        }
-    }
-    workgroupBarrier();
-    if (skip) {
-        return;
-    }
     let cell = giProbeCell(probe);
     let tile = giProbeTileOrigin(cell);
     let texelDirection = giOctDecode((vec2f(local.xy) + 0.5) / f32(kGiProbeTexels) * 2.0 - 1.0);
@@ -770,11 +773,11 @@ fn csGiUpdate(@builtin(local_invocation_id) local : vec3u, @builtin(workgroup_id
     var momentWeight = 0.0;
     var backs = 0u;
     for (var r = 0u; r < rayCount; r++) {
-        let sample = giRayCache[r];
+        let sample = textureLoad(giRays, vec2u(r, probe), 0);
         if (sample.a < 0.0) {
             backs++;
         }
-        let cosine = dot(texelDirection, giRayDirections[r]);
+        let cosine = dot(texelDirection, rotation * giRayDirection(r, g.probes.w));
         if (cosine > 0.0) {
             irradiance += sample.rgb * cosine;
             irradianceWeight += cosine;
@@ -1162,10 +1165,22 @@ fn getWorldTangent(modelTangent : vec4f) -> vec4f {
 // the mesh rests on, like a block's bottom on the ground, so the cut surface
 // is nudged towards the camera a little (see `capDepth`).
 
+// Constant indices only: a dynamic index into draw.clipPlanes inside a loop
+// makes Safari's shader compiler emit hundreds of nested clamps.
+fn clipPlaneAt(index : u32) -> vec4f {
+    let planes = draw.clipPlanes;
+    if (index == 0u) { return planes[0]; }
+    if (index == 1u) { return planes[1]; }
+    if (index == 2u) { return planes[2]; }
+    return planes[3];
+}
+
 fn clipped(worldPosition : vec3f) -> bool {
-    let count = u32(draw.clipping.x);
+    // let count = u32(draw.clipping.x);
+    let count = min(u32(draw.clipping.x), 4u);
     for (var i = 0u; i < count; i++) {
-        let plane = draw.clipPlanes[i];
+        // let plane = draw.clipPlanes[i];
+        let plane = clipPlaneAt(i);
         if (dot(plane.xyz, worldPosition) + plane.w < 0.0) {
             return true;
         }
@@ -1196,9 +1211,11 @@ fn findCap(worldPosition : vec3f) -> Cap {
         return cap;
     }
     var nearest = -1.0;
-    let count = u32(draw.clipping.x);
+    // let count = u32(draw.clipping.x);
+    let count = min(u32(draw.clipping.x), 4u);
     for (var i = 0u; i < count; i++) {
-        let plane = draw.clipPlanes[i];
+        // let plane = draw.clipPlanes[i];
+        let plane = clipPlaneAt(i);
         let atOrigin = dot(plane.xyz, origin) + plane.w;
         if (atOrigin < 0.0) {
             let atPosition = dot(plane.xyz, worldPosition) + plane.w;
@@ -1324,6 +1341,26 @@ fn quaternionProduct(a : vec4f, b : vec4f) -> vec4f {
 
 fn quaternionRotate(q : vec4f, v : vec3f) -> vec3f {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+// Component of a vector by a variable index (see `waterCorner` for why not a
+// dynamic index)
+fn vec4fAt(v : vec4f, i : u32) -> f32 {
+    switch i {
+        case 0u: { return v.x; }
+        case 1u: { return v.y; }
+        case 2u: { return v.z; }
+        default: { return v.w; }
+    }
+}
+
+fn vec4uAt(v : vec4u, i : u32) -> u32 {
+    switch i {
+        case 0u: { return v.x; }
+        case 1u: { return v.y; }
+        case 2u: { return v.z; }
+        default: { return v.w; }
+    }
 }
 
 // Morphing and skinning with the morph target weights and joint matrices in
@@ -1566,10 +1603,28 @@ fn sharesShadowViews() -> bool {
     return scene.viewport.w == 1.0;
 }
 
+// A shadow caster from `scene.shadowCasters`, selected with a switch over
+// constant indices: a dynamic index into a uniform array makes Safari's shader
+// compiler emit hundreds of nested bounds clamps, exceeding Metal's 256
+// bracket-nesting limit.
+fn shadowCasterAt(index : u32) -> vec4u {
+    let casters = scene.shadowCasters;
+    switch index {
+        case 0u: { return casters[0]; }
+        case 1u: { return casters[1]; }
+        case 2u: { return casters[2]; }
+        case 3u: { return casters[3]; }
+        case 4u: { return casters[4]; }
+        case 5u: { return casters[5]; }
+        case 6u: { return casters[6]; }
+        default: { return casters[7]; }
+    }
+}
+
 // How much of a shadow casting light reaches a point: 0 in shadow, 1 lit,
 // filtered over a few shadow map texels
 fn shadowFactor(caster : u32, surfacePosition : vec3f, surfaceNormal : vec3f) -> f32 {
-    let info = scene.shadowCasters[caster];
+    let info = shadowCasterAt(caster);
     if (info.y == 0u) {
         return 1.0;
     }
@@ -1682,6 +1737,32 @@ fn shadowMapWidth(v : ShadowView, distance : f32) -> f32 {
     return texel * scene.shadowParameters.y;
 }
 
+// One tap of the blocker search of `softShadow`. Takes the disc offset as a
+// parameter so that the caller can pass each `kShadowDisc[k]` with a literal
+// index: indexing a constant array by a loop variable makes Safari's shader
+// compiler emit hundreds of nested bounds clamps, exceeding Metal's 256
+// bracket-nesting limit.
+fn shadowBlockerTap(v : ShadowView, layer : u32, uv : vec2f, turn : mat2x2f,
+                    searchRadius : f32, mapSize : f32, last : vec2i, depth : f32,
+                    offset : vec2f) -> vec2f {
+    let at = uv + turn * offset * searchRadius;
+    let texelAt = clamp(vec2i(at * mapSize), vec2i(0), last);
+    let sampleDepth = textureLoad(shadowMap, texelAt, i32(layer), 0);
+    if (sampleDepth < depth) {
+        // x: whether it blocks, y: how far from the light
+        return vec2f(1.0, shadowViewDistance(v, sampleDepth));
+    }
+    return vec2f(0.0, 0.0);
+}
+
+// One tap of the filtering pass of `softShadow` (see `shadowBlockerTap` for
+// why the offset is a parameter)
+fn shadowFilterTap(layer : u32, uv : vec2f, turn : mat2x2f, radius : f32,
+                   depth : f32, offset : vec2f) -> f32 {
+    return textureSampleCompareLevel(
+        shadowMap, shadowSampler, uv + turn * offset * radius, layer, depth);
+}
+
 // Soft shadows of a light with a size (percentage closer soft shadows):
 // first the average distance of what blocks the light around the point,
 // which decides how wide the penumbra is (wider the further the point is
@@ -1706,18 +1787,29 @@ fn softShadow(v : ShadowView, layer : u32, uv : vec2f, depth : f32) -> f32 {
     let noise = fract(52.9829189 * fract(dot(floor(uv * mapSize), vec2f(0.06711056, 0.00583715))));
     let angle = 2.0 * kPi * noise;
     let turn = mat2x2f(cos(angle), sin(angle), -sin(angle), cos(angle));
-    var blockers = 0.0;
-    var blockerDistance = 0.0;
     let last = vec2i(i32(mapSize) - 1);
-    for (var i = 0; i < 16; i++) {
-        let at = uv + turn * kShadowDisc[i] * searchRadius;
-        let texelAt = clamp(vec2i(at * mapSize), vec2i(0), last);
-        let sampleDepth = textureLoad(shadowMap, texelAt, i32(layer), 0);
-        if (sampleDepth < depth) {
-            blockers += 1.0;
-            blockerDistance += shadowViewDistance(v, sampleDepth);
-        }
-    }
+
+    // the 16 taps, unrolled so that kShadowDisc is only ever indexed by a
+    // literal
+    var blocked = vec2f(0.0);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[0]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[1]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[2]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[3]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[4]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[5]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[6]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[7]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[8]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[9]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[10]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[11]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[12]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[13]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[14]);
+    blocked += shadowBlockerTap(v, layer, uv, turn, searchRadius, mapSize, last, depth, kShadowDisc[15]);
+    let blockers = blocked.x;
+    let blockerDistance = blocked.y;
     if (blockers == 0.0) {
         return 1.0;
     }
@@ -1727,10 +1819,24 @@ fn softShadow(v : ShadowView, layer : u32, uv : vec2f, depth : f32) -> f32 {
         penumbraWorld = size * (receiver - blocker) / max(blocker, 1.0e-4);
     }
     let radius = clamp(penumbraWorld / width, 1.5 * texel, maxRadius);
+
     var sum = 0.0;
-    for (var i = 0; i < 16; i++) {
-        sum += textureSampleCompareLevel(shadowMap, shadowSampler, uv + turn * kShadowDisc[i] * radius, layer, depth);
-    }
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[0]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[1]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[2]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[3]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[4]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[5]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[6]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[7]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[8]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[9]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[10]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[11]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[12]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[13]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[14]);
+    sum += shadowFilterTap(layer, uv, turn, radius, depth, kShadowDisc[15]);
     return sum / 16.0;
 }
 
@@ -2156,41 +2262,67 @@ fn lineIrradiance(a : vec3f, d : vec3f, len : f32, n : vec3f, minDistance : f32)
     return max(lineIntegral(a, d, n, s0, s1, minDistance), 0.0);
 }
 
-// The light from a polygon of luminance 1 on a surface (Lambert's formula:
-// the sum over the edges of the angle they cover times the cosine of their
-// plane's normal to the surface's), after cutting off the part below its
-// horizon. Vertices are relative to the surface point.
-fn polygonIrradiance(v0 : vec3f, v1 : vec3f, v2 : vec3f, v3 : vec3f, n : vec3f) -> f32 {
-    let corners = array<vec3f, 4>(v0, v1, v2, v3);
-    var clipped : array<vec3f, 5>;
-    var count = 0u;
-    for (var i = 0u; i < 4u; i++) {
-        let current = corners[i];
-        let next = corners[(i + 1u) % 4u];
-        let dc = dot(current, n);
-        let dn = dot(next, n);
-        if (dc >= 0.0) {
-            clipped[count] = current;
-            count++;
-        }
-        if ((dc >= 0.0) != (dn >= 0.0)) {
-            clipped[count] = mix(current, next, dc / (dc - dn));
-            count++;
-        }
-    }
-    if (count < 3u) {
+// One edge's contribution to the polygon's form factor: the angle the edge
+// covers times the cosine of its plane's normal to n.
+fn edgeAngle(a : vec3f, b : vec3f, n : vec3f) -> f32 {
+    let x = normalize(a);
+    let y = normalize(b);
+    let c = cross(x, y);
+    let sine = length(c);
+    if (sine <= 1.0e-7) {
         return 0.0;
     }
+    return atan2(sine, dot(x, y)) * dot(c, n) / sine;
+}
+
+// corners[i] with a constant index (see `shadowCasterAt`)
+fn cornerAt(corners : array<vec3f, 4>, i : u32) -> vec3f {
+    switch i {
+        case 0u: { return corners[0]; }
+        case 1u: { return corners[1]; }
+        case 2u: { return corners[2]; }
+        default: { return corners[3]; }
+    }
+}
+
+fn polygonIrradiance(v0 : vec3f, v1 : vec3f, v2 : vec3f, v3 : vec3f, n : vec3f) -> f32 {
+    let corners = array<vec3f, 4>(v0, v1, v2, v3);
+    var first = vec3f(0.0);
+    var prev = vec3f(0.0);
+    var started = false;
+    var count = 0u;
     var sum = 0.0;
-    for (var i = 0u; i < count; i++) {
-        let a = normalize(clipped[i]);
-        let b = normalize(clipped[(i + 1u) % count]);
-        let c = cross(a, b);
-        let sine = length(c);
-        if (sine > 1.0e-7) {
-            sum += atan2(sine, dot(a, b)) * dot(c, n) / sine;
+    for (var i = 0u; i < 4u; i++) {
+        let a = cornerAt(corners, i);
+        let b = cornerAt(corners, (i + 1u) & 3u);
+        let da = dot(a, n);
+        let db = dot(b, n);
+        if (da >= 0.0) {
+            if (started) {
+                sum += edgeAngle(prev, a, n);
+            } else {
+                first = a;
+                started = true;
+            }
+            prev = a;
+            count += 1u;
+        }
+        if ((da >= 0.0) != (db >= 0.0)) {
+            let p = mix(a, b, da / (da - db));
+            if (started) {
+                sum += edgeAngle(prev, p, n);
+            } else {
+                first = p;
+                started = true;
+            }
+            prev = p;
+            count += 1u;
         }
     }
+    if (!started || count < 3u) {
+        return 0.0;
+    }
+    sum += edgeAngle(prev, first, n);
     return 0.5 * abs(sum);
 }
 
@@ -3599,7 +3731,7 @@ fn fogCount() -> u32 {
 fn fogDensity(position : vec3f) -> vec4f {
     var result = vec4f(0.0);
     for (var i = 0u; i < fogCount(); i++) {
-        let f = scene.fogs[i];
+        let f = fogAt(i);
         let falloff = f.albedo_falloff.w;
         let h = dot(f.up.xyz, position - f.origin_density.xyz);
         let sigma = f.origin_density.w * exp(min(-falloff * h, kFogMaxExponent));
@@ -3608,13 +3740,27 @@ fn fogDensity(position : vec3f) -> vec4f {
     return result;
 }
 
+// A fog medium from `scene.fogs`, selected with a switch over constant
+// indices: a dynamic index into a uniform array inside a loop makes Safari's
+// shader compiler emit hundreds of nested bounds clamps, exceeding Metal's
+// 256 bracket-nesting limit.
+fn fogAt(index : u32) -> Fog {
+    let fogs = scene.fogs;
+    switch index {
+        case 0u: { return fogs[0]; }
+        case 1u: { return fogs[1]; }
+        case 2u: { return fogs[2]; }
+        default: { return fogs[3]; }
+    }
+}
+
 // The optical depth (w), and the same weighted by albedo (rgb), of the fog
 // on the straight line from a to b
 fn fogOpticalDepth(a : vec3f, b : vec3f) -> vec4f {
     let len = length(b - a);
     var result = vec4f(0.0);
     for (var i = 0u; i < fogCount(); i++) {
-        let f = scene.fogs[i];
+        let f = fogAt(i);
         let falloff = f.albedo_falloff.w;
         var depth = f.origin_density.w * len;
         if (falloff > 0.0) {
@@ -3651,13 +3797,16 @@ fn fogLight(view : vec3f, withDirectional : bool) -> vec3f {
         }
     }
     if (scene.environment.x != 0.0) {
-        // the average irradiance over all directions is pi times the average
-        // luminance
+        /// the average irradiance over all directions is pi times the average
+        // luminance; six axis directions, unrolled (a loop over a constant
+        // array indexed by the loop variable hits the same Metal nesting limit)
         var irradiance = vec3f(0.0);
-        let axes = array<vec3f, 6>(vec3f(1.0, 0.0, 0.0), vec3f(-1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, -1.0, 0.0), vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, -1.0));
-        for (var i = 0u; i < 6u; i++) {
-            irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, axes[i], 0.0).rgb);
-        }
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f( 1.0,  0.0,  0.0), 0.0).rgb);
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f(-1.0,  0.0,  0.0), 0.0).rgb);
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f( 0.0,  1.0,  0.0), 0.0).rgb);
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f( 0.0, -1.0,  0.0), 0.0).rgb);
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f( 0.0,  0.0,  1.0), 0.0).rgb);
+        irradiance += skyLight(textureSampleLevel(irradianceMap, environmentSampler, vec3f( 0.0,  0.0, -1.0), 0.0).rgb);
         radiance += irradiance * (scene.environment.y / (6.0 * kPi));
     }
     return radiance;
@@ -4629,13 +4778,27 @@ struct WaterPoint {
     height : f32,
 }
 
+// A corner of a triangle of a cell of the water grid (see `waterPoint`),
+// selected by a switch rather than an array: indexing an array by
+// `vertexIndex % 6u` makes Safari's shader compiler emit hundreds of nested
+// bounds clamps, exceeding Metal's 256 bracket-nesting limit.
+fn waterCorner(index : u32) -> vec2u {
+    // (counterclockwise seen from above)
+    switch index {
+        case 0u: { return vec2u(0u, 0u); }
+        case 1u: { return vec2u(1u, 1u); }
+        case 2u: { return vec2u(1u, 0u); }
+        case 3u: { return vec2u(0u, 0u); }
+        case 4u: { return vec2u(0u, 1u); }
+        default: { return vec2u(1u, 1u); }
+    }
+}
+
 // A corner of a cell of the grid: cells go around each ring, from the
 // center outwards, two triangles each
 fn waterPoint(vertexIndex : u32) -> WaterPoint {
-    // (counterclockwise seen from above)
-    var corners = array<vec2u, 6>(vec2u(0u, 0u), vec2u(1u, 1u), vec2u(1u, 0u), vec2u(0u, 0u), vec2u(0u, 1u), vec2u(1u, 1u));
     let cell = vertexIndex / 6u;
-    let corner = corners[vertexIndex % 6u];
+    let corner = waterCorner(vertexIndex % 6u);
     let segment = cell % kWaterSegments + corner.x;
     let ring = cell / kWaterSegments + corner.y;
     let w = scene.water;
@@ -5115,12 +5278,38 @@ const kDiffuseTransmissionColorTexture = 19u;
 // What every texture slot holds at this fragment, see `sampleSlots`
 var<private> slotSamples : array<vec4f, 8>;
 
+// A row of a slot's texture coordinate transformation (see `slotUv`).
+// Selected with a switch rather than indexed into `draw.slotTransforms`:
+// a dynamic index into a uniform array makes Safari's shader compiler emit
+// hundreds of nested bounds clamps, exceeding Metal's 256 nesting limit.
+fn slotTransformRow(row : u32) -> vec4f {
+    let t = draw.slotTransforms;
+    switch row {
+        case 0u:  { return t[0]; }
+        case 1u:  { return t[1]; }
+        case 2u:  { return t[2]; }
+        case 3u:  { return t[3]; }
+        case 4u:  { return t[4]; }
+        case 5u:  { return t[5]; }
+        case 6u:  { return t[6]; }
+        case 7u:  { return t[7]; }
+        case 8u:  { return t[8]; }
+        case 9u:  { return t[9]; }
+        case 10u: { return t[10]; }
+        case 11u: { return t[11]; }
+        case 12u: { return t[12]; }
+        case 13u: { return t[13]; }
+        case 14u: { return t[14]; }
+        default:  { return t[15]; }
+    }
+}
+
 // The texture coordinates of a slot: the first or second set of the mesh, or
 // the position on the screen (0 to 1, for the views of mirrors and portals,
 // see `kScreenMaterial`), after the slot's transformation
 fn slotUv(slot : u32, uv : vec2f, uv1 : vec2f, screen : vec2f) -> vec2f {
-    let row1 = draw.slotTransforms[2u * slot];
-    let row2 = draw.slotTransforms[2u * slot + 1u];
+    let row1 = slotTransformRow(2u * slot);
+    let row2 = slotTransformRow(2u * slot + 1u);
     let meshUv = select(select(uv, uv1, row1.w == 1.0), screen, row1.w == 2.0);
     return vec2f(dot(row1.xy, meshUv) + row1.z, dot(row2.xy, meshUv) + row2.z);
 }
@@ -5136,7 +5325,7 @@ fn pixelArtUv(slot : u32, st : vec2f, size : vec2u) -> vec2f {
     let seam = floor(texel + 0.5);
     let width = clamp(fwidth(texel), vec2f(1.0e-5), vec2f(1.0));
     let snapped = (seam + clamp((texel - seam) / width, vec2f(-0.5), vec2f(0.5))) / texelSize;
-    return select(st, snapped, draw.slotTransforms[2u * slot + 1u].w == 1.0);
+    return select(st, snapped, slotTransformRow(2u * slot + 1u).w == 1.0);
 }
 
 // Sampling has to happen in uniform control flow, so every slot is sampled up
@@ -5161,19 +5350,52 @@ fn sampleSlots(uv : vec2f, uv1 : vec2f, screen : vec2f) {
     slotSamples[7] = textureSampleGrad(slot7Texture, slot7Sampler, pixelArtUv(7u, st7, textureDimensions(slot7Texture)), dpdx(st7), dpdy(st7));
 }
 
+// The texture flag for a property. Written as a switch over constant indices:
+// a dynamic index into a uniform array makes Safari's shader compiler emit
+// hundreds of nested bounds clamps, exceeding Metal's 256 bracket-nesting limit.
 fn textureFlag(property : u32) -> f32 {
-    if (property < 4u) {
-        return draw.textureFlags[property];
+    switch property {
+        case 0u:  { return draw.textureFlags.x; }
+        case 1u:  { return draw.textureFlags.y; }
+        case 2u:  { return draw.textureFlags.z; }
+        case 3u:  { return draw.textureFlags.w; }
+        case 4u:  { return draw.moreTextureFlags[0].x; }
+        case 5u:  { return draw.moreTextureFlags[0].y; }
+        case 6u:  { return draw.moreTextureFlags[0].z; }
+        case 7u:  { return draw.moreTextureFlags[0].w; }
+        case 8u:  { return draw.moreTextureFlags[1].x; }
+        case 9u:  { return draw.moreTextureFlags[1].y; }
+        case 10u: { return draw.moreTextureFlags[1].z; }
+        case 11u: { return draw.moreTextureFlags[1].w; }
+        case 12u: { return draw.moreTextureFlags[2].x; }
+        case 13u: { return draw.moreTextureFlags[2].y; }
+        case 14u: { return draw.moreTextureFlags[2].z; }
+        case 15u: { return draw.moreTextureFlags[2].w; }
+        case 16u: { return draw.extraTextureFlags.x; }
+        case 17u: { return draw.extraTextureFlags.y; }
+        case 18u: { return draw.extraTextureFlags.z; }
+        default:  { return draw.extraTextureFlags.w; }
     }
-    if (property >= 16u) {
-        return draw.extraTextureFlags[min(property - 16u, 3u)];
+}
+
+
+// slotSamples[index] with a constant index (see `textureFlag` for why).
+fn slotSampleAt(index : i32) -> vec4f {
+    switch index {
+        case 0: { return slotSamples[0]; }
+        case 1: { return slotSamples[1]; }
+        case 2: { return slotSamples[2]; }
+        case 3: { return slotSamples[3]; }
+        case 4: { return slotSamples[4]; }
+        case 5: { return slotSamples[5]; }
+        case 6: { return slotSamples[6]; }
+        default: { return slotSamples[7]; }
     }
-    return draw.moreTextureFlags[(property - 4u) / 4u][(property - 4u) % 4u];
 }
 
 // The texture sample for a (nonzero) texture flag
 fn flaggedSample(flag : f32) -> vec4f {
-    return slotSamples[clamp((i32(flag) - 1) / 8, 0, 7)];
+    return slotSampleAt(clamp((i32(flag) - 1) / 8, 0, 7));
 }
 
 // A float property: `value`, times the flagged channel of its texture if it
@@ -5238,8 +5460,8 @@ fn normalMapped(normal : vec3f, tangent : vec4f, property : u32, normalMapType :
 // A texture slot sampled at the given (projected) texture coordinates, after
 // the slot's texture coordinate transformation
 fn sampleSlotAt(slot : u32, uv : vec2f) -> vec4f {
-    let row1 = draw.slotTransforms[2u * slot];
-    let row2 = draw.slotTransforms[2u * slot + 1u];
+    let row1 = slotTransformRow(2u * slot);
+    let row2 = slotTransformRow(2u * slot + 1u);
     let st = vec2f(dot(row1.xy, uv) + row1.z, dot(row2.xy, uv) + row2.z);
     switch (slot) {
         case 0u: { return textureSample(slot0Texture, slot0Sampler, st); }
@@ -5260,6 +5482,24 @@ struct TriplanarSample {
     metallic : f32,
 }
 
+// The triplanar attenuation for a layer, selected with constant component
+// accesses (see `textureFlag` for why a dynamic index is avoided).
+fn attenuationAt(layer : u32) -> f32 {
+    switch layer {
+        case 0u: { return draw.attenuation.x; }
+        case 1u: { return draw.attenuation.y; }
+        default: { return draw.attenuation.z; }
+    }
+}
+
+fn triplanarEmissionAt(layer : u32) -> f32 {
+    switch layer {
+        case 0u: { return draw.emission.x; }
+        case 1u: { return draw.emission.y; }
+        default: { return draw.emission.z; }
+    }
+}
+
 // One projection of one of the materials (0 top, 1 sides, 2 bottom): along
 // `axis`, with the texture's u and v directions `tangent` and `bitangent`
 // (so that it isn't mirrored when looking at the surface). The normal map is
@@ -5274,7 +5514,7 @@ fn triplanarProjection(position : vec3f, normal : vec3f, tangent : vec3f, bitang
     }
     let colorFlag = textureFlag(kNormalMapTexture + 2u * layer);
     let normalFlag = textureFlag(kNormalMapTexture + 2u * layer + 1u);
-    let normalMapType = draw.attenuation[layer];
+    let normalMapType = attenuationAt(layer);
     var result : TriplanarSample;
     result.color = constants.rgb;
     if (colorFlag != 0.0) {
@@ -5291,7 +5531,7 @@ fn triplanarProjection(position : vec3f, normal : vec3f, tangent : vec3f, bitang
     );
     result.normal = blended.x * tangent + blended.y * bitangent + blended.z * axis;
     result.roughness = constants.w;
-    result.metallic = draw.emission[layer];
+    result.metallic = triplanarEmissionAt(layer);
     return result;
 }
 
@@ -5646,7 +5886,7 @@ fn debugColor(input : VertexOutput, frontFacing : bool) -> vec3f {
     var tinted = false;
     for (var i = 0u; i < casters; i++) {
         lit += shadowFactor(i, input.worldPosition, geometricNormal);
-        let info = scene.shadowCasters[i];
+        let info = shadowCasterAt(i);
         if (!tinted && info.z == u32(kDirectionalLight) && info.y > 0u) {
             tint = cascadeTint(info, input.worldPosition);
             tinted = true;
@@ -5656,12 +5896,20 @@ fn debugColor(input : VertexOutput, frontFacing : bool) -> vec3f {
     return tint * (0.15 + 0.85 * reached);
 }
 
+fn cascadeColor(index : u32) -> vec3f {
+    switch index {
+        case 0u: { return vec3f(1.0, 0.4, 0.4); }
+        case 1u: { return vec3f(0.4, 1.0, 0.4); }
+        case 2u: { return vec3f(0.45, 0.55, 1.0); }
+        default: { return vec3f(1.0, 1.0, 0.35); }
+    }
+}
+
 fn cascadeTint(info : vec4u, position : vec3f) -> vec3f {
-    var colors = array<vec3f, 4>(vec3f(1.0, 0.4, 0.4), vec3f(0.4, 1.0, 0.4), vec3f(0.45, 0.55, 1.0), vec3f(1.0, 1.0, 0.35));
     let viewDepth = -(scene.viewMatrix * vec4f(position, 1.0)).z;
     for (var c = 0u; c < info.y; c++) {
         if (viewDepth <= shadowViews[info.x + c].parameters.x) {
-            return colors[min(c, 3u)];
+            return cascadeColor(c);            // was: return colors[min(c, 3u)];
         }
     }
     return vec3f(1.0);
@@ -5671,10 +5919,12 @@ fn shade(input : VertexOutput, frontFacing : bool, useScreenAmbientOcclusion : b
     fragmentPixel = input.position.xy;
     sampleSlots(input.uv, input.uv1, input.position.xy / scene.viewport.xy);
     if (capping) {
-        for (var i = 0; i < 8; i++) {
-            slotSamples[i] = vec4f(1.0);
-        }
+        slotSamples[0] = vec4f(1.0); slotSamples[1] = vec4f(1.0);
+        slotSamples[2] = vec4f(1.0); slotSamples[3] = vec4f(1.0);
+        slotSamples[4] = vec4f(1.0); slotSamples[5] = vec4f(1.0);
+        slotSamples[6] = vec4f(1.0); slotSamples[7] = vec4f(1.0);
     }
+
     if (draw.params.w == kScreenMaterial) {
         // a mirror or portal: its view's color and tone map weight, already
         // in the units of the high dynamic range target
@@ -7143,15 +7393,23 @@ fn fsBloomUpsample(@builtin(position) position : vec4f) -> @location(0) vec4f {
 // Whether a sphere is inside the frustum of the given view (of the job's
 // views): for shadow views, the planes come from its view projection matrix
 // (Gribb and Hartmann, with OpenGL style depth, see `shadowMapPosition`).
+fn outsideMainPlane(plane : vec4f, center : vec3f, radius : f32) -> bool {
+    return dot(plane.xyz, center) + plane.w < -radius;
+}
+
+fn outsideShadowPlane(plane : vec4f, center : vec3f, radius : f32) -> bool {
+    let size = length(plane.xyz);
+    return size > 0.0 && dot(plane.xyz, center) + plane.w < -radius * size;
+}
+
 fn cullView(views : vec2u, view : u32, planes : array<vec4f, 6>, center : vec3f, radius : f32) -> bool {
     if (views.y == 0u) {
-        var mainPlanes = planes;
-        for (var i = 0u; i < 6u; i++) {
-            let plane = mainPlanes[i];
-            if (dot(plane.xyz, center) + plane.w < -radius) {
-                return false;
-            }
-        }
+        if (outsideMainPlane(planes[0], center, radius)) { return false; }
+        if (outsideMainPlane(planes[1], center, radius)) { return false; }
+        if (outsideMainPlane(planes[2], center, radius)) { return false; }
+        if (outsideMainPlane(planes[3], center, radius)) { return false; }
+        if (outsideMainPlane(planes[4], center, radius)) { return false; }
+        if (outsideMainPlane(planes[5], center, radius)) { return false; }
         return true;
     }
     let base = (views.x + view) * 6u;
@@ -7160,14 +7418,12 @@ fn cullView(views : vec2u, view : u32, planes : array<vec4f, 6>, center : vec3f,
     let y = vec4f(m[0].y, m[1].y, m[2].y, m[3].y);
     let z = vec4f(m[0].z, m[1].z, m[2].z, m[3].z);
     let w = vec4f(m[0].w, m[1].w, m[2].w, m[3].w);
-    var shadowPlanes = array<vec4f, 6>(w + x, w - x, w + y, w - y, w + z, w - z);
-    for (var i = 0u; i < 6u; i++) {
-        let plane = shadowPlanes[i];
-        let size = length(plane.xyz);
-        if (size > 0.0 && dot(plane.xyz, center) + plane.w < -radius * size) {
-            return false;
-        }
-    }
+    if (outsideShadowPlane(w + x, center, radius)) { return false; }
+    if (outsideShadowPlane(w - x, center, radius)) { return false; }
+    if (outsideShadowPlane(w + y, center, radius)) { return false; }
+    if (outsideShadowPlane(w - y, center, radius)) { return false; }
+    if (outsideShadowPlane(w + z, center, radius)) { return false; }
+    if (outsideShadowPlane(w - z, center, radius)) { return false; }
     return true;
 }
 
@@ -8016,11 +8272,11 @@ fn dualQuaternionSkin@SUFFIX@(first : u32, base : u32, groups : u32, input : Ver
         let joints = vec4u(skinVertices[base + 2u * group]);
         let weights = skinVertices[base + 2u * group + 1u];
         for (var i = 0u; i < 4u; i++) {
-            let weight = weights[i];
+            let weight = vec4fAt(weights, i);
             if (weight <= 0.0) {
                 continue;
             }
-            let matrix = @MATRIX@(first + joints[i]);
+            let matrix = @MATRIX@(first + vec4uAt(joints, i));
             let linear = mat3x3f(matrix[0].xyz, matrix[1].xyz, matrix[2].xyz);
             let rotation = mat3x3f(safeNormalize(linear[0]), safeNormalize(linear[1]), safeNormalize(linear[2]));
             var q = quaternionFromMatrix(rotation);

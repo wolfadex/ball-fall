@@ -35,12 +35,12 @@ depends = ["build-elm"]
 run = "rm -f ballfall.zip && zip -r ballfall.zip public"
 
 [tasks.build-review]
-depends = ["prepare", "build-css"]
+depends = ["build-css"]
 run = "elm-review"
 
 [tasks.build-css]
 run = "css-in-elm build public/styles.css src/Css.elm"
 
 [tasks.build-elm]
-depends = ["build-review"]
+depends = ["prepare"]
 run = "elm-watch make --optimize"

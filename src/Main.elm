@@ -56,6 +56,7 @@ import Task exposing (Task)
 import Timestep exposing (Timestep)
 import Torque
 import Vector3d
+import WebGPU
 
 
 main : Program Flags Model Msg
@@ -367,7 +368,7 @@ type Stage
 type PlayState
     = Falling
     | Paused
-    | TimeRanOut
+    | TimeRanOut Int
 
 
 type alias PointFrame =
@@ -453,7 +454,8 @@ init { initialSeed, width, height, savedSettings, bestScore, tiltSupported } =
       , ballsUnlocked = settings.ballsUnlocked
       }
     , Scene3d.init
-        |> Task.mapError (\_ -> "Couldn't initialize WebGPU")
+        |> Task.mapError WebGPU.errorToString
+        -- (\_ -> "Couldn't initialize WebGPU")
         |> Task.andThen
             (\context ->
                 Task.map5 (\a b c d e -> ( ( ( context, e ), d, a ), b, c ))
@@ -1164,27 +1166,18 @@ update msg model =
                                             ]
                                     )
 
-                        Playing TimeRanOut ->
-                            let
-                                currentScore =
-                                    game.player
-                                        |> Physics.frame
-                                        |> Frame3d.originPoint
-                                        |> Point3d.zCoordinate
-                                        |> Length.inMeters
-                                        |> floor
-                            in
+                        Playing (TimeRanOut finalScore) ->
                             initNewGame
                                 { model
                                     | bestScore =
                                         Just <|
                                             case model.bestScore of
                                                 Nothing ->
-                                                    currentScore
+                                                    finalScore
 
                                                 Just bestScore ->
-                                                    if currentScore < bestScore then
-                                                        currentScore
+                                                    if finalScore < bestScore then
+                                                        finalScore
 
                                                     else
                                                         bestScore
@@ -1216,7 +1209,7 @@ update msg model =
                             , Cmd.none
                             )
 
-                        Playing TimeRanOut ->
+                        Playing (TimeRanOut _) ->
                             let
                                 gameWithPhysicsElapsed =
                                     Timestep.advance (simulateStep model.tiltControlsEnabled model.deviceOrientationZero model.deviceOrientation) delta game
@@ -1272,12 +1265,13 @@ update msg model =
                                             |> Point3d.zCoordinate
                                             |> Length.inMeters
                                             |> floor
+                                            |> Debug.log "Final score"
                                 in
                                 ( { model
                                     | game =
                                         Loaded
                                             { game
-                                                | stage = Playing TimeRanOut
+                                                | stage = Playing (TimeRanOut currentScore)
                                                 , player =
                                                     game.player
                                                         |> Physics.frame
@@ -2315,16 +2309,18 @@ viewGame model game =
             case state of
                 Falling ->
                     [ view3d model game
-                    , Html.span [ Css.score ]
-                        [ Html.text ("Score: " ++ String.fromInt currentScore) ]
-                    , game.remainingTime
-                        |> Duration.inSeconds
-                        |> ceiling
-                        |> String.fromInt
-                        |> (\z ->
-                                Html.span [ Css.timer ]
-                                    [ Html.text (z ++ "s") ]
-                           )
+                    , Html.div [ Css.hud ]
+                        [ Html.span []
+                            [ Html.text ("Score: " ++ String.fromInt currentScore) ]
+                        , game.remainingTime
+                            |> Duration.inSeconds
+                            |> ceiling
+                            |> String.fromInt
+                            |> (\z ->
+                                    Html.span []
+                                        [ Html.text (z ++ "s") ]
+                               )
+                        ]
                     , Html.button
                         [ Css.iconButton
                         , Css.pauseButton
@@ -2337,16 +2333,18 @@ viewGame model game =
 
                 Paused ->
                     [ view3d model game
-                    , Html.span [ Css.score ]
-                        [ Html.text ("Score: " ++ String.fromInt currentScore) ]
-                    , game.remainingTime
-                        |> Duration.inSeconds
-                        |> ceiling
-                        |> String.fromInt
-                        |> (\z ->
-                                Html.span [ Css.timer ]
-                                    [ Html.text (z ++ "s") ]
-                           )
+                    , Html.div [ Css.hud ]
+                        [ Html.span []
+                            [ Html.text ("Score: " ++ String.fromInt currentScore) ]
+                        , game.remainingTime
+                            |> Duration.inSeconds
+                            |> ceiling
+                            |> String.fromInt
+                            |> (\z ->
+                                    Html.span []
+                                        [ Html.text (z ++ "s") ]
+                               )
+                        ]
                     , Html.span
                         [ Css.paused ]
                         [ Html.text "PAUSED"
@@ -2360,7 +2358,7 @@ viewGame model game =
                     , viewSettings model
                     ]
 
-                TimeRanOut ->
+                TimeRanOut finalScore ->
                     [ viewBallSelection model game
                     , Html.div
                         [ Css.mainMenu ]
@@ -2371,18 +2369,21 @@ viewGame model game =
                                     Nothing ->
                                         Html.span [ Css.betterScore ]
                                             [ Html.span [] [ Html.text "New best score: " ]
-                                            , Html.text (String.fromInt currentScore)
+                                            , Html.text (String.fromInt finalScore)
                                             ]
 
                                     Just bestScore ->
-                                        if currentScore < bestScore then
+                                        if finalScore < bestScore then
                                             Html.span [ Css.betterScore ]
                                                 [ Html.span [] [ Html.text "New best score: " ]
-                                                , Html.text (String.fromInt currentScore)
+                                                , Html.text (String.fromInt finalScore)
                                                 ]
 
                                         else
-                                            Html.text ""
+                                            Html.span [ Css.betterScore ]
+                                                [ Html.span [] [ Html.text "Final score: " ]
+                                                , Html.text (String.fromInt finalScore)
+                                                ]
                                 , viewMenuButtons
                                 ]
                             ]
@@ -2986,7 +2987,7 @@ viewSettings model =
                                     Playing Paused ->
                                         True
 
-                                    Playing TimeRanOut ->
+                                    Playing (TimeRanOut _) ->
                                         False
 
                             _ ->

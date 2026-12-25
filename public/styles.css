@@ -94,6 +94,20 @@ input[type="text"][readonly] {
     font-size: 1.2rem;
 }
 
+.hud {
+    position: fixed;
+    top: 0.5rem;
+    left: 0.5rem;
+    color: white;
+    background-color: rgba(0, 0, 0, 0.25);
+    border-radius: 2rem;
+    padding: 0.5rem 1rem;
+    font-size: 2rem;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+}
+
 .score {
     position: fixed;
     top: 0.5rem;
