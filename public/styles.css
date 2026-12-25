@@ -179,13 +179,23 @@ input[type="text"][readonly] {
     display: flex;
     flex-direction: column;
     align-items: center;
-    /*background-color: rgba(0, 0, 0, 0.25);*/
     color: white;
     gap: 0.5rem;
 
     h1 {
         font-size: 4rem;
     }
+}
+
+.menuOptions {
+    display: flex;
+    background-color: rgba(0, 0, 0, 0.25);
+    flex-direction: column;
+    align-items: center;
+    color: white;
+    gap: 0.5rem;
+    padding: 0.5rem 1rem;
+    border-radius: 2rem;
 }
 
 .menuButtons {

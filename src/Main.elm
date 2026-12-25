@@ -840,8 +840,7 @@ nextFloor floorCount seed =
             Vector3d.meters 0 0 (toFloat floorCount * floorSpacing)
     in
     { entity =
-        floorBlocks
-            |> List.map (Scene3d.blockWithShadow (floorMaterial False))
+        (neonTubes 0 :: List.map (Scene3d.blockWithShadow floorMaterial) floorBlocks)
             |> Scene3d.group
             |> Scene3d.placeIn Frame3d.atOrigin
             |> Scene3d.translateBy zOffset
@@ -1112,7 +1111,7 @@ update msg model =
                         | game =
                             Loaded
                                 { stage = MainMenu
-                                , player = initPlayer
+                                , player = initPlayer Point3d.origin
                                 , bodies =
                                     ( FloorPiece -1
                                     , Physics.static
@@ -1120,10 +1119,10 @@ update msg model =
                                                 (Block3d.with
                                                     { x1 = Length.meters maxExtent
                                                     , y1 = Length.meters maxExtent
-                                                    , z1 = Length.meters 0
+                                                    , z1 = Length.meters -floorSpacing
                                                     , x2 = Length.meters -maxExtent
                                                     , y2 = Length.meters -maxExtent
-                                                    , z2 = Length.meters -floorThickness
+                                                    , z2 = Length.meters (-floorSpacing - floorThickness)
                                                     }
                                                 )
                                           , Physics.Material.wood
@@ -1228,12 +1227,34 @@ update msg model =
                             )
 
                         Playing TimeRanOut ->
+                            let
+                                gameWithPhysicsElapsed =
+                                    Timestep.advance (simulateStep model.tiltControlsEnabled model.deviceOrientationZero model.deviceOrientation) delta game
+                            in
                             ( { model
                                 | game =
                                     Loaded
-                                        { game
+                                        { gameWithPhysicsElapsed
                                             | ballPickup = animateBallPickup delta game.ballPickup
                                             , elapsedTime = Quantity.plus delta game.elapsedTime
+                                            , bodies =
+                                                ( FloorPiece -1
+                                                , Physics.static
+                                                    [ ( Physics.Shape.block
+                                                            (Block3d.with
+                                                                { x1 = Length.meters maxExtent
+                                                                , y1 = Length.meters maxExtent
+                                                                , z1 = Length.meters -floorSpacing
+                                                                , x2 = Length.meters -maxExtent
+                                                                , y2 = Length.meters -maxExtent
+                                                                , z2 = Length.meters (-floorSpacing - floorThickness)
+                                                                }
+                                                            )
+                                                      , Physics.Material.wood
+                                                      )
+                                                    ]
+                                                )
+                                                    :: initWalls
                                         }
                               }
                             , Cmd.none
@@ -1267,6 +1288,11 @@ update msg model =
                                         Loaded
                                             { game
                                                 | stage = Playing TimeRanOut
+                                                , player =
+                                                    game.player
+                                                        |> Physics.frame
+                                                        |> Frame3d.originPoint
+                                                        |> initPlayer
                                                 , ballPickup = animateBallPickup delta game.ballPickup
                                                 , elapsedTime = Quantity.plus delta game.elapsedTime
                                             }
@@ -1512,36 +1538,10 @@ update msg model =
             )
 
         UserSelectedPreviousBall ->
-            case model.game of
-                Loaded game ->
-                    ( { model
-                        | game =
-                            Loaded
-                                { game
-                                    | ballSelection = previousInList game.ballSelection model.ballsUnlocked
-                                }
-                      }
-                    , Cmd.none
-                    )
-
-                _ ->
-                    ( model, Cmd.none )
+            selectPreviousBall model
 
         UserSelectedNextBall ->
-            case model.game of
-                Loaded game ->
-                    ( { model
-                        | game =
-                            Loaded
-                                { game
-                                    | ballSelection = nextInList game.ballSelection model.ballsUnlocked
-                                }
-                      }
-                    , Cmd.none
-                    )
-
-                _ ->
-                    ( model, Cmd.none )
+            selectNextBall model
 
         DeviceOrientationChanged orientation ->
             case
@@ -1582,6 +1582,12 @@ update msg model =
                             _ ->
                                 ( model, Cmd.none )
 
+                    else if key == "e" || key == "E" then
+                        selectNextBall model
+
+                    else if key == "q" || key == "Q" then
+                        selectPreviousBall model
+
                     else
                         ( { model | game = Loaded { game | keysDown = Set.insert key game.keysDown } }, Cmd.none )
 
@@ -1595,6 +1601,42 @@ update msg model =
 
                 _ ->
                     ( model, Cmd.none )
+
+
+selectPreviousBall : Model -> ( Model, Cmd Msg )
+selectPreviousBall model =
+    case model.game of
+        Loaded game ->
+            ( { model
+                | game =
+                    Loaded
+                        { game
+                            | ballSelection = previousInList game.ballSelection model.ballsUnlocked
+                        }
+              }
+            , Cmd.none
+            )
+
+        _ ->
+            ( model, Cmd.none )
+
+
+selectNextBall : Model -> ( Model, Cmd Msg )
+selectNextBall model =
+    case model.game of
+        Loaded game ->
+            ( { model
+                | game =
+                    Loaded
+                        { game
+                            | ballSelection = nextInList game.ballSelection model.ballsUnlocked
+                        }
+              }
+            , Cmd.none
+            )
+
+        _ ->
+            ( model, Cmd.none )
 
 
 animateBallPickup : Duration -> Maybe ( PointFrame, ( Float, Bool ), BallSelection ) -> Maybe ( PointFrame, ( Float, Bool ), BallSelection )
@@ -1753,7 +1795,11 @@ initNewGame model game =
         , game =
             Loaded
                 { stage = Playing Falling
-                , player = initPlayer
+                , player =
+                    game.player
+                        |> Physics.frame
+                        |> Frame3d.originPoint
+                        |> initPlayer
                 , bodies =
                     initWalls
                         ++ fl1.bodies
@@ -1828,8 +1874,12 @@ initTimer =
     Duration.seconds 30
 
 
-initPlayer : Physics.Body
-initPlayer =
+initPlayer : Point3d a b -> Physics.Body
+initPlayer xyRef =
+    let
+        { x, y } =
+            Point3d.unwrap xyRef
+    in
     Physics.sphere
         playerSphere
         (Physics.Material.dense
@@ -1838,7 +1888,7 @@ initPlayer =
             , bounciness = 0.1
             }
         )
-        |> Physics.translateBy (Vector3d.meters 0 0 2)
+        |> Physics.translateBy (Vector3d.meters x y (-floorSpacing + 0.35))
         |> Physics.damp
             { linear = 0.01
             , angular = 0.5
@@ -1933,13 +1983,7 @@ updateFloors delta game model =
             nextGame =
                 { game
                     | floorCount = newFloor.floorCount
-                    , floors =
-                        case game.floors of
-                            [] ->
-                                game.floors
-
-                            _ :: restFloors ->
-                                restFloors ++ [ newFloor.entity ]
+                    , floors = game.floors ++ [ newFloor.entity ]
                     , bodies =
                         newFloor.bodies
                             ++ List.filter
@@ -2266,7 +2310,7 @@ viewGame : Model -> LoadedGame -> List (Html Msg)
 viewGame model game =
     case game.stage of
         MainMenu ->
-            viewMainMenu model game
+            viewBallSelectionMenu model game
 
         Playing state ->
             let
@@ -2278,35 +2322,42 @@ viewGame model game =
                         |> Length.inMeters
                         |> floor
             in
-            [ view3d model game
-            , Html.span [ Css.score ]
-                [ Html.text ("Score: " ++ String.fromInt currentScore) ]
-            , game.remainingTime
-                |> Duration.inSeconds
-                |> ceiling
-                |> String.fromInt
-                |> (\z ->
-                        Html.span [ Css.timer ]
-                            [ Html.text (z ++ "s") ]
-                   )
-            , case state of
+            case state of
                 Falling ->
-                    Html.button
+                    [ view3d model game
+                    , Html.span [ Css.score ]
+                        [ Html.text ("Score: " ++ String.fromInt currentScore) ]
+                    , game.remainingTime
+                        |> Duration.inSeconds
+                        |> ceiling
+                        |> String.fromInt
+                        |> (\z ->
+                                Html.span [ Css.timer ]
+                                    [ Html.text (z ++ "s") ]
+                           )
+                    , Html.button
                         [ Css.iconButton
                         , Css.pauseButton
                         , Html.Attributes.title "Pause"
                         , Html.Events.onClick UserPaused
                         ]
                         [ Html.text "⏸" ]
-
-                _ ->
-                    Html.text ""
-            , case state of
-                Falling ->
-                    Html.text ""
+                    , viewSettings model
+                    ]
 
                 Paused ->
-                    Html.span
+                    [ view3d model game
+                    , Html.span [ Css.score ]
+                        [ Html.text ("Score: " ++ String.fromInt currentScore) ]
+                    , game.remainingTime
+                        |> Duration.inSeconds
+                        |> ceiling
+                        |> String.fromInt
+                        |> (\z ->
+                                Html.span [ Css.timer ]
+                                    [ Html.text (z ++ "s") ]
+                           )
+                    , Html.span
                         [ Css.paused ]
                         [ Html.text "PAUSED"
                         , Html.button
@@ -2316,50 +2367,59 @@ viewGame model game =
                             [ Html.Events.onClick UserOpenedSettings ]
                             [ Html.text "Settings" ]
                         ]
+                    , viewSettings model
+                    ]
 
                 TimeRanOut ->
-                    Html.div [ Css.timeRanOut ]
-                        [ Html.text "Time ran out"
-                        , case model.bestScore of
-                            Nothing ->
-                                Html.span [ Css.betterScore ]
-                                    [ Html.span [] [ Html.text "New best score: " ]
-                                    , Html.text (String.fromInt currentScore)
-                                    ]
+                    [ viewBallSelection model game
+                    , Html.div
+                        [ Css.mainMenu ]
+                        [ Html.div [ Css.mainMenuCarl ]
+                            [ Html.h1 [] [ Html.text "Time ran out" ]
+                            , Html.div [ Css.menuOptions ]
+                                [ case model.bestScore of
+                                    Nothing ->
+                                        Html.span [ Css.betterScore ]
+                                            [ Html.span [] [ Html.text "New best score: " ]
+                                            , Html.text (String.fromInt currentScore)
+                                            ]
 
-                            Just bestScore ->
-                                if currentScore < bestScore then
-                                    Html.span [ Css.betterScore ]
-                                        [ Html.span [] [ Html.text "New best score: " ]
-                                        , Html.text (String.fromInt currentScore)
-                                        ]
+                                    Just bestScore ->
+                                        if currentScore < bestScore then
+                                            Html.span [ Css.betterScore ]
+                                                [ Html.span [] [ Html.text "New best score: " ]
+                                                , Html.text (String.fromInt currentScore)
+                                                ]
 
-                                else
-                                    Html.text ""
-                        , Html.button
-                            [ Html.Events.onClick UserClickedStart
-                            , Html.Attributes.id "drop-in-again"
+                                        else
+                                            Html.text ""
+                                , viewMenuButtons model
+                                ]
                             ]
-                            [ Html.text "Drop-in again" ]
-                        , viewBallSelection model game
-                        , Html.button
-                            [ Html.Events.onClick UserOpenedSettings ]
-                            [ Html.text "Settings" ]
                         ]
-            , viewSettings model
-            ]
+                    , viewSettings model
+                    ]
 
 
-viewMainMenu : Model -> LoadedGame -> List (Html Msg)
-viewMainMenu model game =
+viewBallSelectionMenu : Model -> LoadedGame -> List (Html Msg)
+viewBallSelectionMenu model game =
     [ Html.div
         [ Css.mainMenu ]
         [ viewBallSelection model game
         , Html.div [ Css.mainMenuCarl ]
             [ Html.h1 [] [ Html.text "Ball Fall" ]
-            , Html.h3 []
-                [ Html.text "Can you get the lowest score?" ]
-            , viewMenuButtons model
+            , Html.div [ Css.menuOptions ]
+                [ Html.h3 []
+                    [ Html.text "Can you get the lowest score?" ]
+                , case model.bestScore of
+                    Nothing ->
+                        Html.text ""
+
+                    Just bestScore ->
+                        Html.span [ Css.bestScore ]
+                            [ Html.text ("Best score: " ++ String.fromInt bestScore) ]
+                , viewMenuButtons model
+                ]
             ]
         ]
     , viewSettings model
@@ -2383,13 +2443,6 @@ viewMenuButtons model =
                 ]
                 [ Html.text "▶" ]
             ]
-        , case model.bestScore of
-            Nothing ->
-                Html.text ""
-
-            Just bestScore ->
-                Html.span [ Css.bestScore ]
-                    [ Html.text ("Best score: " ++ String.fromInt bestScore) ]
         , Html.br [] []
         , Html.button
             [ Html.Events.onClick UserOpenedSettings ]
@@ -2399,67 +2452,22 @@ viewMenuButtons model =
 
 viewBallSelection : Model -> LoadedGame -> Html Msg
 viewBallSelection model game =
-    let
-        playerPosition =
-            game.player
-                |> Physics.frame
-                |> Frame3d.originPoint
-
-        camera =
-            makeCamera playerPosition
-    in
     Html.div [ Css.ballSelection ]
-        [ Scene3d.customWithEffects game.context
-            [ Scene3d.screenSpaceReflections
-            , Scene3d.bloom { strength = 0.01 }
-            , Scene3d.automaticExposure
-                { minimum = Scene3d.exposureValue 2
-                , maximum = Scene3d.exposureValue 15
-                , compensation = 0.9
-                }
-            ]
-            { lights =
-                Scene3d.lights
-                    { shadowCasters =
-                        [ -- Scene3d.Light.point (Scene3d.Light.castsShadows True)
-                          --     { chromaticity = Scene3d.Light.sunlight
-                          --     , intensity = LuminousFlux.lumens 5000
-                          --     , position = Point3d.meters 2 3 3
-                          --     }
-                          Scene3d.Light.point (Scene3d.Light.castsShadows True)
-                            { chromaticity = Scene3d.Light.sunlight
-                            , intensity = LuminousFlux.lumens 5000
-                            , position =
-                                camera
-                                    |> Camera3d.eyePoint
-                            }
-                        ]
-                    , others = []
-                    }
-            , exposure = Scene3d.exposureValue 4
-            , toneMapping = Scene3d.hableFilmicToneMapping
-            , whiteBalance = Scene3d.Light.daylight
-            , antialiasing = Scene3d.temporalAntialiasing
-            , dimensions = ( Pixels.int model.width, Pixels.int model.height )
-            , camera = camera
-            , clipDepth = Length.millimeters 2
-            , background = Scene3d.transparentBackground
-            , entities =
-                [ viewBall game.assets game.ballSelection game.elapsedTime
-                    |> Scene3d.scaleAbout Point3d.origin 0.25
-                    |> Scene3d.placeIn (Physics.frame game.player)
-                , wallNegX 0
-                , wallNegY 0
-                , floorStuffs True -1
-                , floorStuffs False 0
-                , floorStuffs False 1
-                , floorStuffs False 2
-                , floorStuffs False 3
-                , floorStuffs False 4
-                , floorStuffs False 5
-                , floorStuffs False 6
-                , floorStuffs False 7
-                , Scene3d.text
+        [ viewScene
+            model
+            game
+            []
+            [ floorStuffs -1
+            , floorStuffs 0
+            , floorStuffs 1
+            , floorStuffs 2
+            , floorStuffs 3
+            , floorStuffs 4
+            , floorStuffs 5
+            , floorStuffs 6
+            , floorStuffs 7
+            , Scene3d.group
+                [ Scene3d.text
                     (Scene3d.Material.matte Color.black)
                     game.font
                     { size = Length.meters 0.6
@@ -2504,14 +2512,68 @@ viewBallSelection model game =
                     |> Scene3d.translateIn Direction3d.positiveX (Length.meters 1.2)
                     |> Scene3d.translateIn Direction3d.positiveY (Length.meters 1.2)
                 ]
-            }
+                |> Scene3d.translateIn Direction3d.positiveZ (Length.meters -floorSpacing)
+            ]
         ]
 
 
-floorStuffs : Bool -> Float -> Scene3d.Entity tag coordinates
-floorStuffs abovePlayer offset =
+viewScene : Model -> LoadedGame -> List (Scene3d.Light.Light Physics.WorldCoordinates Bool) -> List (Scene3d.Entity () Physics.WorldCoordinates) -> Html Msg
+viewScene model game lights entities =
+    let
+        playerPosition =
+            game.player
+                |> Physics.frame
+                |> Frame3d.originPoint
+
+        camera =
+            makeCamera playerPosition
+    in
+    Scene3d.customWithEffects game.context
+        [ Scene3d.screenSpaceReflections
+        , Scene3d.bloom { strength = 0.01 }
+        , Scene3d.automaticExposure
+            { minimum = Scene3d.exposureValue 2
+            , maximum = Scene3d.exposureValue 15
+            , compensation = 0.9
+            }
+        ]
+        { lights =
+            Scene3d.lights
+                { shadowCasters =
+                    Scene3d.Light.point (Scene3d.Light.castsShadows True)
+                        { chromaticity = Scene3d.Light.sunlight
+                        , intensity = LuminousFlux.lumens 50000
+                        , position =
+                            camera
+                                |> Camera3d.eyePoint
+                        }
+                        :: lights
+                , others = []
+                }
+        , exposure = Scene3d.exposureValue 4
+        , toneMapping = Scene3d.hableFilmicToneMapping
+        , whiteBalance = Scene3d.Light.daylight
+        , antialiasing = Scene3d.temporalAntialiasing
+        , dimensions = ( Pixels.int model.width, Pixels.int model.height )
+        , camera = camera
+        , clipDepth = Length.millimeters 2
+        , background = Scene3d.backgroundColor Color.black
+        , entities =
+            (viewBall game.assets game.ballSelection game.elapsedTime
+                |> Scene3d.scaleAbout Point3d.origin 0.25
+                |> Scene3d.placeIn (Physics.frame game.player)
+            )
+                :: wallNegX 0
+                :: wallNegY 0
+                :: floorStuffs -2
+                :: entities
+        }
+
+
+floorStuffs : Float -> Scene3d.Entity tag coordinates
+floorStuffs offset =
     Scene3d.group
-        [ selectionFloor abovePlayer offset
+        [ selectionFloor offset
         , neonTubes offset
         , if offset > 3 || offset < -0.1 then
             Scene3d.nothing
@@ -2541,18 +2603,9 @@ floorReflectionProbe offset =
         (Point3d.meters (-maxExtent - 0.1) (-maxExtent - 0.1) (floorSpacing * offset - 0.1))
 
 
-floorMaterial abovePlayer =
+floorMaterial =
     Scene3d.Material.nonmetal
-        { baseColor =
-            Color.rgba 1
-                1
-                1
-                (if abovePlayer then
-                    0.1
-
-                 else
-                    1
-                )
+        { baseColor = Color.white
         , roughness = 0.3
         }
 
@@ -2564,10 +2617,10 @@ wallMaterial =
         }
 
 
-selectionFloor : Bool -> Float -> Scene3d.Entity tag coordinates
-selectionFloor abovePlayer offset =
+selectionFloor : Float -> Scene3d.Entity tag coordinates
+selectionFloor offset =
     Scene3d.blockWithShadow
-        (floorMaterial abovePlayer)
+        floorMaterial
         (Block3d.with
             { x1 = Length.meters maxExtent
             , y1 = Length.meters maxExtent
@@ -2673,11 +2726,8 @@ viewBall assets selection dur =
         Ball_Pinball ->
             Scene3d.sphereWithShadow
                 (Scene3d.Material.metal
-                    -- { baseColor = Color.rgb 1 1 1
-                    -- , roughness = 0.9
-                    -- }
-                    { baseColor = Color.rgb255 235 235 240
-                    , roughness = 0.04
+                    { baseColor = Color.rgb 1 1 1
+                    , roughness = 0.6
                     }
                     |> Scene3d.Material.withAnisotropy
                         { strength = 0.8
@@ -2988,86 +3038,46 @@ viewSettings model =
 view3d : Model -> LoadedGame -> Html Msg
 view3d model game =
     let
-        playerPosition =
-            game.player
-                |> Physics.frame
-                |> Frame3d.originPoint
-
-        camera =
-            playerPosition
-                |> makeCamera
-
-        playerZ =
-            Point3d.zCoordinate playerPosition
-                |> Length.inMeters
-
         ( holeFrame, holeHue ) =
             game.currentGoal
 
         holeColor =
             Color.hsl holeHue 1.0 0.5
-
-        mainLight =
-            Scene3d.Light.point (Scene3d.Light.castsShadows True)
-                { chromaticity = Scene3d.Light.sunlight
-                , intensity = LuminousFlux.lumens 5000
-                , position =
-                    camera
-                        |> Camera3d.eyePoint
-                }
     in
-    Scene3d.custom game.context
-        { lights =
-            Scene3d.lights
-                { shadowCasters =
-                    mainLight
-                        :: goalLight game.currentGoal
-                        :: List.map prevGoalLight game.previousGoals
-                , others = []
-                }
-        , exposure = Scene3d.exposureValue 4
-        , toneMapping = Scene3d.hableFilmicToneMapping
-        , whiteBalance = Scene3d.Light.daylight
-        , antialiasing = Scene3d.supersampling 4
-        , dimensions = ( Pixels.int model.width, Pixels.int model.height )
-        , camera = camera
-        , clipDepth = Length.millimeters 2
-        , background = Scene3d.backgroundColor Color.black
-        , entities =
-            [ viewBall game.assets game.ballSelection game.elapsedTime
-                |> Scene3d.scaleAbout Point3d.origin 0.25
-                |> Scene3d.placeIn (Physics.frame game.player)
-            , wallPosX
-            , wallNegX playerZ
-            , wallPosY
-            , wallNegY playerZ
-            , Scene3d.mesh
-                (Scene3d.Material.matte holeColor)
-                game.assets.goalRingMesh
-                |> Scene3d.scaleAbout Point3d.origin 0.9
-                |> Scene3d.placeIn holeFrame
-            , case game.ballPickup of
-                Nothing ->
-                    Scene3d.nothing
+    viewScene
+        model
+        game
+        (goalLight game.currentGoal
+            :: List.map prevGoalLight game.previousGoals
+        )
+        ([ neonTubes -1
+         , Scene3d.mesh
+            (Scene3d.Material.matte holeColor)
+            game.assets.goalRingMesh
+            |> Scene3d.scaleAbout Point3d.origin 0.9
+            |> Scene3d.placeIn holeFrame
+         , case game.ballPickup of
+            Nothing ->
+                Scene3d.nothing
 
-                Just ( frame, ( t, _ ), _ ) ->
-                    Scene3d.meshWithShadow
-                        (Scene3d.Material.matte Color.red)
-                        game.assets.pickupMysteryMesh
-                        game.assets.pickupMysteryShadow
-                        |> Scene3d.rotateAround Axis3d.x (Angle.degrees (20 * sin t))
-                        |> Scene3d.rotateAround Axis3d.y (Angle.degrees (20 * cos t))
-                        |> Scene3d.placeIn
-                            (frame
-                                |> Frame3d.rotateAroundOwn Frame3d.zAxis
-                                    (Angle.degrees -30)
-                                |> Frame3d.rotateAroundOwn Frame3d.xAxis
-                                    (Angle.degrees 30)
-                            )
-            ]
-                ++ List.map (viewGoal game.assets game.elapsedTime) game.previousGoals
-                ++ game.floors
-        }
+            Just ( frame, ( t, _ ), _ ) ->
+                Scene3d.meshWithShadow
+                    (Scene3d.Material.matte Color.red)
+                    game.assets.pickupMysteryMesh
+                    game.assets.pickupMysteryShadow
+                    |> Scene3d.rotateAround Axis3d.x (Angle.degrees (20 * sin t))
+                    |> Scene3d.rotateAround Axis3d.y (Angle.degrees (20 * cos t))
+                    |> Scene3d.placeIn
+                        (frame
+                            |> Frame3d.rotateAroundOwn Frame3d.zAxis
+                                (Angle.degrees -30)
+                            |> Frame3d.rotateAroundOwn Frame3d.xAxis
+                                (Angle.degrees 30)
+                        )
+         ]
+            ++ List.map (viewGoal game.assets game.elapsedTime) game.previousGoals
+            ++ game.floors
+        )
 
 
 goalLight : ( PointFrame, Float ) -> Scene3d.Light.Light Physics.WorldCoordinates Bool
