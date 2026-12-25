@@ -10,7 +10,6 @@ port module Main exposing
     , main
     )
 
-import Acceleration
 import Angle
 import Axis3d
 import Block3d exposing (Block3d)
@@ -19,7 +18,7 @@ import Browser
 import Browser.Dom
 import Browser.Events
 import Camera3d
-import Color exposing (Color)
+import Color
 import Css
 import Cylinder3d
 import Density
@@ -33,9 +32,8 @@ import Http
 import Json.Decode
 import Json.Encode
 import Length
-import LineSegment3d
 import Luminance
-import LuminousFlux exposing (LuminousFlux)
+import LuminousFlux
 import Obj.Decode
 import Physics exposing (onEarth)
 import Physics.Material
@@ -43,7 +41,6 @@ import Physics.Shape
 import Pixels
 import Plane3d
 import Point3d exposing (Point3d)
-import Polyline3d
 import Process
 import Quantity
 import Random
@@ -54,13 +51,11 @@ import Scene3d.Light
 import Scene3d.Material
 import Scene3d.Mesh
 import Set exposing (Set)
-import Speed
 import Sphere3d exposing (Sphere3d)
 import Task exposing (Task)
 import Timestep exposing (Timestep)
 import Torque
 import Vector3d
-import WebGPU.Canvas
 
 
 main : Program Flags Model Msg
@@ -597,11 +592,6 @@ getBalls context =
                                 { baseColor = ball.texture
                                 , roughness = Scene3d.Material.constant 0.5
                                 }
-
-                        -- |> Scene3d.Material.withClearcoat
-                        --     { strength = 0.8
-                        --     , roughness = 0.5
-                        --     }
                         }
                     )
             )
@@ -2393,7 +2383,7 @@ viewGame model game =
 
                                         else
                                             Html.text ""
-                                , viewMenuButtons model
+                                , viewMenuButtons
                                 ]
                             ]
                         ]
@@ -2418,7 +2408,7 @@ viewBallSelectionMenu model game =
                     Just bestScore ->
                         Html.span [ Css.bestScore ]
                             [ Html.text ("Best score: " ++ String.fromInt bestScore) ]
-                , viewMenuButtons model
+                , viewMenuButtons
                 ]
             ]
         ]
@@ -2426,7 +2416,8 @@ viewBallSelectionMenu model game =
     ]
 
 
-viewMenuButtons model =
+viewMenuButtons : Html Msg
+viewMenuButtons =
     Html.div [ Css.menuButtons ]
         [ Html.button
             [ Html.Events.onClick UserClickedStart ]
@@ -2588,10 +2579,6 @@ floorStuffs offset =
                     { position = BoundingBox3d.centerPoint probeBox
                     , box = probeBox
                     }
-
-                -- , Scene3d.block
-                --     (Scene3d.Material.matte Color.blue)
-                --     (Block3d.fromBoundingBox probeBox)
                 ]
         ]
 
@@ -2603,6 +2590,7 @@ floorReflectionProbe offset =
         (Point3d.meters (-maxExtent - 0.1) (-maxExtent - 0.1) (floorSpacing * offset - 0.1))
 
 
+floorMaterial : Scene3d.Material.Uniform coordinates
 floorMaterial =
     Scene3d.Material.nonmetal
         { baseColor = Color.white
@@ -2610,6 +2598,7 @@ floorMaterial =
         }
 
 
+wallMaterial : Scene3d.Material.Textured coordinates
 wallMaterial =
     Scene3d.Material.nonmetal
         { baseColor = Color.rgb 0.8 0.75 0.8
@@ -3075,7 +3064,7 @@ view3d model game =
                                 (Angle.degrees 30)
                         )
          ]
-            ++ List.map (viewGoal game.assets game.elapsedTime) game.previousGoals
+            ++ List.map (viewGoal game.assets) game.previousGoals
             ++ game.floors
         )
 
@@ -3109,54 +3098,8 @@ prevGoalLight ( frame, hue, life ) =
         }
 
 
-prevGoalLightNoShadoow : ( PointFrame, Float, Duration ) -> Scene3d.Light.Light Physics.WorldCoordinates Never
-prevGoalLightNoShadoow ( frame, hue, life ) =
-    let
-        holeColor =
-            Color.hsl hue 1.0 0.5
-
-        lifeMagnitude =
-            Duration.inSeconds life / Duration.inSeconds goalLife
-    in
-    Scene3d.Light.point Scene3d.Light.neverCastsShadows
-        { chromaticity = Scene3d.Light.color holeColor
-        , intensity = LuminousFlux.lumens (250 * lifeMagnitude)
-        , position = Frame3d.originPoint frame
-        }
-
-
-viewGimble : Point3d Length.Meters coordinates -> Scene3d.Entity id coordinates
-viewGimble point =
-    Scene3d.group
-        [ Scene3d.lineSegment
-            (Scene3d.Material.color Color.red)
-            (LineSegment3d.from
-                point
-                (point
-                    |> Point3d.translateBy (Vector3d.meters 1 0 0)
-                )
-            )
-        , Scene3d.lineSegment
-            (Scene3d.Material.color Color.green)
-            (LineSegment3d.from
-                point
-                (point
-                    |> Point3d.translateBy (Vector3d.meters 0 1 0)
-                )
-            )
-        , Scene3d.lineSegment
-            (Scene3d.Material.color Color.blue)
-            (LineSegment3d.from
-                point
-                (point
-                    |> Point3d.translateBy (Vector3d.meters 0 0 1)
-                )
-            )
-        ]
-
-
-viewGoal : Assets -> Duration -> ( PointFrame, Float, Duration ) -> Scene3d.Entity () Physics.WorldCoordinates
-viewGoal assets elapsedTime ( frame, hue, life ) =
+viewGoal : Assets -> ( PointFrame, Float, Duration ) -> Scene3d.Entity () Physics.WorldCoordinates
+viewGoal assets ( frame, hue, life ) =
     let
         holeColor =
             Color.hsl hue 1.0 0.5
@@ -3170,17 +3113,6 @@ viewGoal assets elapsedTime ( frame, hue, life ) =
         ]
 
 
-wallPosX : Scene3d.Entity () Physics.WorldCoordinates
-wallPosX =
-    -- Scene3d.quadWithShadow
-    --     (Scene3d.Material.matte (Color.rgba 0.3 0.3 1 0.4))
-    --     (Point3d.meters (maxExtent + 0.01) (maxExtent + 0.01) -800)
-    --     (Point3d.meters (maxExtent + 0.01) (-maxExtent - 0.01) -800)
-    --     (Point3d.meters (maxExtent + 0.01) (-maxExtent - 0.01) 10)
-    --     (Point3d.meters (maxExtent + 0.01) (maxExtent + 0.01) 10)
-    Scene3d.nothing
-
-
 wallNegX : Float -> Scene3d.Entity () Physics.WorldCoordinates
 wallNegX playerZ =
     Scene3d.quadWithShadow wallMaterial
@@ -3188,17 +3120,6 @@ wallNegX playerZ =
         (Point3d.meters (-maxExtent - 0.01) (-maxExtent - 0.01) (-60 + playerZ))
         (Point3d.meters (-maxExtent - 0.01) (-maxExtent - 0.01) (10 + playerZ))
         (Point3d.meters (-maxExtent - 0.01) (maxExtent + 0.01) (10 + playerZ))
-
-
-wallPosY : Scene3d.Entity () Physics.WorldCoordinates
-wallPosY =
-    -- Scene3d.quadWithShadow
-    --     (Scene3d.Material.matte (Color.rgba 0.3 0.3 1 0.4))
-    --     (Point3d.meters (-maxExtent - 0.01) (maxExtent + 0.01) -800)
-    --     (Point3d.meters (maxExtent + 0.01) (maxExtent + 0.01) -800)
-    --     (Point3d.meters (maxExtent + 0.01) (maxExtent + 0.01) 10)
-    --     (Point3d.meters (-maxExtent - 0.01) (maxExtent + 0.01) 10)
-    Scene3d.nothing
 
 
 wallNegY : Float -> Scene3d.Entity () Physics.WorldCoordinates
