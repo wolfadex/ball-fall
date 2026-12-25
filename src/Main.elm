@@ -14,12 +14,14 @@ import Acceleration
 import Angle
 import Axis3d
 import Block3d exposing (Block3d)
+import BoundingBox3d exposing (BoundingBox3d)
 import Browser
 import Browser.Dom
 import Browser.Events
 import Camera3d
 import Color exposing (Color)
 import Css
+import Cylinder3d
 import Density
 import Direction3d
 import Duration exposing (Duration)
@@ -47,15 +49,10 @@ import Quantity
 import Random
 import Scene3d
 import Scene3d.Environment
+import Scene3d.Font
 import Scene3d.Light
 import Scene3d.Material
 import Scene3d.Mesh
-import Scene3d.Particles
-import Scene3d.Particles.Emit
-import Scene3d.Particles.Force
-import Scene3d.Particles.Life
-import Scene3d.Particles.Start
-import Scene3d.Particles.Value
 import Set exposing (Set)
 import Speed
 import Sphere3d exposing (Sphere3d)
@@ -63,6 +60,7 @@ import Task exposing (Task)
 import Timestep exposing (Timestep)
 import Torque
 import Vector3d
+import WebGPU.Canvas
 
 
 main : Program Flags Model Msg
@@ -353,7 +351,7 @@ type alias LoadedGame =
     , keysDown : Set String
     , assets : Assets
     , context : Scene3d.Context
-    , goalParticles : Scene3d.Particles.Particles Physics.WorldCoordinates
+    , font : Scene3d.Font.Font
     , cubeMap : Scene3d.Environment.Environment Physics.WorldCoordinates
     , currentGoal : ( PointFrame, Float )
     , upcomingGoals : List PointFrame
@@ -480,45 +478,12 @@ init { initialSeed, width, height, savedSettings, bestScore, tiltSupported } =
                             )
                     )
                     (loadCubeMap context)
-                    (initGoalMadeParticles context)
+                    (Scene3d.Font.loadTrueType context "assets/inter/desktop/Inter[opsz,wght].ttf"
+                        |> Task.mapError (\_ -> "Failed to load font")
+                    )
             )
         |> Task.attempt AssetsLoaded
     )
-
-
-initGoalMadeParticles : Scene3d.Context -> Task String (Scene3d.Particles.Particles Physics.WorldCoordinates)
-initGoalMadeParticles context =
-    Scene3d.Particles.create context
-        { maxParticles = 8000
-        , effect = winParticles Point3d.origin
-        }
-        |> Task.mapError (\_ -> "Failed to initialize particles")
-
-
-winParticles : Point3d Length.Meters coordinates -> Scene3d.Particles.Effect coordinates
-winParticles p =
-    Scene3d.Particles.effect
-        { rate = 100
-        , emitter = Scene3d.Particles.Emit.point p
-        , start =
-            [ Scene3d.Particles.Start.lifetime (Scene3d.Particles.Value.between (Duration.seconds 1.5) (Duration.seconds 2.5))
-            , Scene3d.Particles.Start.size (Scene3d.Particles.Value.between (Length.meters 0.02) (Length.meters 0.04))
-            , Scene3d.Particles.Start.velocityInCone
-                { direction = Direction3d.positiveZ
-                , angle = Angle.degrees 30
-                , speed = Scene3d.Particles.Value.between (Speed.metersPerSecond 2.8) (Speed.metersPerSecond 6)
-                }
-            ]
-        , forces =
-            [ Scene3d.Particles.Force.gravity (Vector3d.xyz Quantity.zero Quantity.zero (Acceleration.metersPerSecondSquared -9.81))
-            , Scene3d.Particles.Force.drag 0.4
-            ]
-        , overLifetime =
-            [ -- cooling down
-              Scene3d.Particles.Life.color [ ( 0, Color.rgb 1 0.88 0.63 ), ( 1, Color.rgb 1 0.51 0.08 ) ]
-            , Scene3d.Particles.Life.opacity [ ( 0, 1 ), ( 0.5, 0.75 ), ( 1, 0 ) ]
-            ]
-        }
 
 
 loadCubeMap : Scene3d.Context -> Task String (Scene3d.Environment.Environment Physics.WorldCoordinates)
@@ -876,10 +841,7 @@ nextFloor floorCount seed =
     in
     { entity =
         floorBlocks
-            |> List.map
-                (Scene3d.blockWithShadow
-                    (Scene3d.Material.matte Color.white)
-                )
+            |> List.map (Scene3d.blockWithShadow (floorMaterial False))
             |> Scene3d.group
             |> Scene3d.placeIn Frame3d.atOrigin
             |> Scene3d.translateBy zOffset
@@ -910,6 +872,11 @@ floorSpacing =
 maxExtent : Float
 maxExtent =
     1.5
+
+
+floorThickness : Float
+floorThickness =
+    0.3
 
 
 intExtent : Int
@@ -950,7 +917,7 @@ generateFloor ( holeX, holeY ) =
                 , z1 = Length.meters 0
                 , x2 = Length.meters -maxExtent
                 , y2 = Length.meters (toFloat holeY + 0.5)
-                , z2 = Length.meters -0.3
+                , z2 = Length.meters -floorThickness
                 }
                 |> Just
 
@@ -964,7 +931,7 @@ generateFloor ( holeX, holeY ) =
                 , z1 = Length.meters 0
                 , x2 = Length.meters -maxExtent
                 , y2 = Length.meters -maxExtent
-                , z2 = Length.meters -0.3
+                , z2 = Length.meters -floorThickness
                 }
                 |> Just
 
@@ -978,7 +945,7 @@ generateFloor ( holeX, holeY ) =
                 , z1 = Length.meters 0
                 , x2 = Length.meters (toFloat holeX + 0.5)
                 , y2 = Length.meters (toFloat holeY + -0.5)
-                , z2 = Length.meters -0.3
+                , z2 = Length.meters -floorThickness
                 }
                 |> Just
 
@@ -992,7 +959,7 @@ generateFloor ( holeX, holeY ) =
                 , z1 = Length.meters 0
                 , x2 = Length.meters -maxExtent
                 , y2 = Length.meters (toFloat holeY + -0.5)
-                , z2 = Length.meters -0.3
+                , z2 = Length.meters -floorThickness
                 }
                 |> Just
 
@@ -1056,7 +1023,7 @@ type Msg
     = AssetsLoaded
         (Result
             String
-            ( ( ( Scene3d.Context, Scene3d.Particles.Particles Physics.WorldCoordinates )
+            ( ( ( Scene3d.Context, Scene3d.Font.Font )
               , Scene3d.Environment.Environment Physics.WorldCoordinates
               , { ballOriginal : BallAssets
                 , ballSplitMiddle : BallAssets
@@ -1120,7 +1087,7 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        AssetsLoaded (Ok ( ( ( context, goalParticles ), cubeMap, ballAssets ), pickupMysteryMesh, goalRingMesh )) ->
+        AssetsLoaded (Ok ( ( ( context, font ), cubeMap, ballAssets ), pickupMysteryMesh, goalRingMesh )) ->
             case model.game of
                 Loading ->
                     let
@@ -1146,7 +1113,24 @@ update msg model =
                             Loaded
                                 { stage = MainMenu
                                 , player = initPlayer
-                                , bodies = []
+                                , bodies =
+                                    ( FloorPiece -1
+                                    , Physics.static
+                                        [ ( Physics.Shape.block
+                                                (Block3d.with
+                                                    { x1 = Length.meters maxExtent
+                                                    , y1 = Length.meters maxExtent
+                                                    , z1 = Length.meters 0
+                                                    , x2 = Length.meters -maxExtent
+                                                    , y2 = Length.meters -maxExtent
+                                                    , z2 = Length.meters -floorThickness
+                                                    }
+                                                )
+                                          , Physics.Material.wood
+                                          )
+                                        ]
+                                    )
+                                        :: initWalls
                                 , contacts = Physics.emptyContacts
                                 , timestep = initTimestep
                                 , floors = []
@@ -1155,7 +1139,7 @@ update msg model =
                                 , assets = assets
                                 , context = context
                                 , cubeMap = cubeMap
-                                , goalParticles = goalParticles
+                                , font = font
                                 , currentGoal =
                                     ( Frame3d.atOrigin
                                     , 0
@@ -1229,7 +1213,19 @@ update msg model =
                 Loaded game ->
                     case game.stage of
                         MainMenu ->
-                            ( { model | game = Loaded { game | elapsedTime = Quantity.plus delta game.elapsedTime } }, Cmd.none )
+                            let
+                                gameWithPhysicsElapsed =
+                                    Timestep.advance (simulateStep model.tiltControlsEnabled model.deviceOrientationZero model.deviceOrientation) delta game
+                            in
+                            ( { model
+                                | game =
+                                    Loaded
+                                        { gameWithPhysicsElapsed
+                                            | elapsedTime = Quantity.plus delta game.elapsedTime
+                                        }
+                              }
+                            , Cmd.none
+                            )
 
                         Playing TimeRanOut ->
                             ( { model
@@ -1784,7 +1780,7 @@ initNewGame model game =
                 , keysDown = Set.empty
                 , assets = game.assets
                 , context = game.context
-                , goalParticles = game.goalParticles
+                , font = game.font
                 , cubeMap = game.cubeMap
                 , currentGoal =
                     let
@@ -1891,7 +1887,14 @@ maxFloors =
 
 updateFloors : Duration -> LoadedGame -> Model -> ( LoadedGame, Model, Bool )
 updateFloors delta game model =
-    if Length.inMeters (Point3d.zCoordinate (Frame3d.originPoint (Physics.frame game.player))) < (toFloat (game.floorCount - maxFloors) * floorSpacing) then
+    let
+        playerHeight =
+            Length.inMeters (Point3d.zCoordinate (Frame3d.originPoint (Physics.frame game.player)))
+
+        playerCurrentFloorHeight =
+            toFloat (game.floorCount - maxFloors) * floorSpacing
+    in
+    if playerHeight < playerCurrentFloorHeight then
         let
             newFloor =
                 nextFloor game.floorCount model.seed
@@ -2338,7 +2341,7 @@ viewGame model game =
                             , Html.Attributes.id "drop-in-again"
                             ]
                             [ Html.text "Drop-in again" ]
-                        , viewBallSelection game
+                        , viewBallSelection model game
                         , Html.button
                             [ Html.Events.onClick UserOpenedSettings ]
                             [ Html.text "Settings" ]
@@ -2351,14 +2354,35 @@ viewMainMenu : Model -> LoadedGame -> List (Html Msg)
 viewMainMenu model game =
     [ Html.div
         [ Css.mainMenu ]
-        [ Html.h1 [] [ Html.text "Ball Fall" ]
-        , Html.h3 []
-            [ Html.text "Can you get the lowest score?" ]
-        , Html.button
+        [ viewBallSelection model game
+        , Html.div [ Css.mainMenuCarl ]
+            [ Html.h1 [] [ Html.text "Ball Fall" ]
+            , Html.h3 []
+                [ Html.text "Can you get the lowest score?" ]
+            , viewMenuButtons model
+            ]
+        ]
+    , viewSettings model
+    ]
+
+
+viewMenuButtons model =
+    Html.div [ Css.menuButtons ]
+        [ Html.button
             [ Html.Events.onClick UserClickedStart ]
             [ Html.span [] [ Html.text "Drop-in" ] ]
-        , viewBallSelection game
-        , Html.br [] []
+        , Html.div [ Css.ballSelectionButtons ]
+            [ Html.button
+                [ Html.Events.onClick UserSelectedPreviousBall
+                , Html.Attributes.title "Previous ball"
+                ]
+                [ Html.text "◀" ]
+            , Html.button
+                [ Html.Events.onClick UserSelectedNextBall
+                , Html.Attributes.title "Next ball"
+                ]
+                [ Html.text "▶" ]
+            ]
         , case model.bestScore of
             Nothing ->
                 Html.text ""
@@ -2371,67 +2395,229 @@ viewMainMenu model game =
             [ Html.Events.onClick UserOpenedSettings ]
             [ Html.text "Settings" ]
         ]
-    , viewSettings model
-    ]
 
 
-viewBallSelection : LoadedGame -> Html Msg
-viewBallSelection game =
+viewBallSelection : Model -> LoadedGame -> Html Msg
+viewBallSelection model game =
+    let
+        playerPosition =
+            game.player
+                |> Physics.frame
+                |> Frame3d.originPoint
+
+        camera =
+            makeCamera playerPosition
+    in
     Html.div [ Css.ballSelection ]
-        [ Html.button
-            [ Html.Events.onClick UserSelectedPreviousBall
+        [ Scene3d.customWithEffects game.context
+            [ Scene3d.screenSpaceReflections
+            , Scene3d.bloom { strength = 0.01 }
+            , Scene3d.automaticExposure
+                { minimum = Scene3d.exposureValue 2
+                , maximum = Scene3d.exposureValue 15
+                , compensation = 0.9
+                }
             ]
-            [ Html.text "◀" ]
-        , Scene3d.custom game.context
             { lights =
                 Scene3d.lights
                     { shadowCasters =
-                        [ Scene3d.Light.point (Scene3d.Light.castsShadows True)
+                        [ -- Scene3d.Light.point (Scene3d.Light.castsShadows True)
+                          --     { chromaticity = Scene3d.Light.sunlight
+                          --     , intensity = LuminousFlux.lumens 5000
+                          --     , position = Point3d.meters 2 3 3
+                          --     }
+                          Scene3d.Light.point (Scene3d.Light.castsShadows True)
                             { chromaticity = Scene3d.Light.sunlight
                             , intensity = LuminousFlux.lumens 5000
-                            , position = Point3d.meters 2 3 3
+                            , position =
+                                camera
+                                    |> Camera3d.eyePoint
                             }
                         ]
                     , others = []
                     }
-                    |> Scene3d.withEnvironment game.cubeMap
             , exposure = Scene3d.exposureValue 4
             , toneMapping = Scene3d.hableFilmicToneMapping
             , whiteBalance = Scene3d.Light.daylight
-            , antialiasing = Scene3d.supersampling 4
-            , dimensions = ( Pixels.int 80, Pixels.int 80 )
-            , camera =
-                Camera3d.lookAt
-                    { eyePoint = Point3d.meters 2 3 3
-                    , focalPoint = Point3d.unsafe { x = 0, y = 0, z = 0 }
-                    , upDirection = Direction3d.z
-                    , projection = Camera3d.Perspective
-                    , fov = Camera3d.angle (Angle.degrees 30)
-                    }
+            , antialiasing = Scene3d.temporalAntialiasing
+            , dimensions = ( Pixels.int model.width, Pixels.int model.height )
+            , camera = camera
             , clipDepth = Length.millimeters 2
             , background = Scene3d.transparentBackground
             , entities =
                 [ viewBall game.assets game.ballSelection game.elapsedTime
-                    |> Scene3d.scaleAbout Point3d.origin 1.25
-                    |> Scene3d.placeIn
-                        (Frame3d.atOrigin
-                            |> Frame3d.rotateAround Axis3d.z
-                                ((Duration.inMilliseconds game.elapsedTime / 40)
-                                    |> Angle.degrees
-                                )
-                        )
-                , Scene3d.quad
-                    (Scene3d.Material.matte (Color.rgb 1 0.8 1))
-                    (Point3d.meters -25 -25 -2)
-                    (Point3d.meters 25 -25 -2)
-                    (Point3d.meters 25 25 -2)
-                    (Point3d.meters -25 25 -2)
+                    |> Scene3d.scaleAbout Point3d.origin 0.25
+                    |> Scene3d.placeIn (Physics.frame game.player)
+                , wallNegX 0
+                , wallNegY 0
+                , floorStuffs True -1
+                , floorStuffs False 0
+                , floorStuffs False 1
+                , floorStuffs False 2
+                , floorStuffs False 3
+                , floorStuffs False 4
+                , floorStuffs False 5
+                , floorStuffs False 6
+                , floorStuffs False 7
+                , Scene3d.text
+                    (Scene3d.Material.matte Color.black)
+                    game.font
+                    { size = Length.meters 0.6
+                    , alignment = Scene3d.Font.alignCenter
+                    }
+                    "A"
+                    |> Scene3d.rotateAround Axis3d.z (Angle.degrees 135)
+                    |> Scene3d.translateIn Direction3d.positiveZ (Length.meters 0.1)
+                    |> Scene3d.translateIn Direction3d.positiveX (Length.meters 1.2)
+                    |> Scene3d.translateIn Direction3d.negativeY (Length.meters 0.8)
+                , Scene3d.text
+                    (Scene3d.Material.matte Color.black)
+                    game.font
+                    { size = Length.meters 0.6
+                    , alignment = Scene3d.Font.alignCenter
+                    }
+                    "W"
+                    |> Scene3d.rotateAround Axis3d.z (Angle.degrees 135)
+                    |> Scene3d.translateIn Direction3d.positiveZ (Length.meters 0.1)
+                    |> Scene3d.translateIn Direction3d.negativeX (Length.meters 0.8)
+                    |> Scene3d.translateIn Direction3d.negativeY (Length.meters 0.8)
+                , Scene3d.text
+                    (Scene3d.Material.matte Color.black)
+                    game.font
+                    { size = Length.meters 0.6
+                    , alignment = Scene3d.Font.alignCenter
+                    }
+                    "D"
+                    |> Scene3d.rotateAround Axis3d.z (Angle.degrees 135)
+                    |> Scene3d.translateIn Direction3d.positiveZ (Length.meters 0.1)
+                    |> Scene3d.translateIn Direction3d.negativeX (Length.meters 0.8)
+                    |> Scene3d.translateIn Direction3d.positiveY (Length.meters 1.2)
+                , Scene3d.text
+                    (Scene3d.Material.matte Color.black)
+                    game.font
+                    { size = Length.meters 0.6
+                    , alignment = Scene3d.Font.alignCenter
+                    }
+                    "S"
+                    |> Scene3d.rotateAround Axis3d.z (Angle.degrees 135)
+                    |> Scene3d.translateIn Direction3d.positiveZ (Length.meters 0.1)
+                    |> Scene3d.translateIn Direction3d.positiveX (Length.meters 1.2)
+                    |> Scene3d.translateIn Direction3d.positiveY (Length.meters 1.2)
                 ]
             }
-        , Html.button
-            [ Html.Events.onClick UserSelectedNextBall
-            ]
-            [ Html.text "▶" ]
+        ]
+
+
+floorStuffs : Bool -> Float -> Scene3d.Entity tag coordinates
+floorStuffs abovePlayer offset =
+    Scene3d.group
+        [ selectionFloor abovePlayer offset
+        , neonTubes offset
+        , if offset > 3 || offset < -0.1 then
+            Scene3d.nothing
+
+          else
+            let
+                probeBox =
+                    floorReflectionProbe offset
+            in
+            Scene3d.group
+                [ Scene3d.reflectionProbe
+                    { position = BoundingBox3d.centerPoint probeBox
+                    , box = probeBox
+                    }
+
+                -- , Scene3d.block
+                --     (Scene3d.Material.matte Color.blue)
+                --     (Block3d.fromBoundingBox probeBox)
+                ]
+        ]
+
+
+floorReflectionProbe : Float -> BoundingBox3d Length.Meters coordinates
+floorReflectionProbe offset =
+    BoundingBox3d.from
+        (Point3d.meters (maxExtent + 0.1) (maxExtent + 0.1) (floorSpacing * offset - floorSpacing - 0.1))
+        (Point3d.meters (-maxExtent - 0.1) (-maxExtent - 0.1) (floorSpacing * offset - 0.1))
+
+
+floorMaterial abovePlayer =
+    Scene3d.Material.nonmetal
+        { baseColor =
+            Color.rgba 1
+                1
+                1
+                (if abovePlayer then
+                    0.1
+
+                 else
+                    1
+                )
+        , roughness = 0.3
+        }
+
+
+wallMaterial =
+    Scene3d.Material.nonmetal
+        { baseColor = Color.rgb 0.8 0.75 0.8
+        , roughness = 0.8
+        }
+
+
+selectionFloor : Bool -> Float -> Scene3d.Entity tag coordinates
+selectionFloor abovePlayer offset =
+    Scene3d.blockWithShadow
+        (floorMaterial abovePlayer)
+        (Block3d.with
+            { x1 = Length.meters maxExtent
+            , y1 = Length.meters maxExtent
+            , z1 = Length.meters (floorSpacing * offset)
+            , x2 = Length.meters -maxExtent
+            , y2 = Length.meters -maxExtent
+            , z2 = Length.meters (-floorThickness + floorSpacing * offset)
+            }
+        )
+
+
+neonTubes : Float -> Scene3d.Entity tag coordinates
+neonTubes offset =
+    Scene3d.group
+        [ Scene3d.cylinder
+            (Scene3d.Material.emissive
+                (Scene3d.Light.color Color.red)
+                (Luminance.nits 1000)
+            )
+            (Cylinder3d.startingAt
+                (Point3d.meters -maxExtent -maxExtent (floorSpacing * offset))
+                Direction3d.positiveZ
+                { radius = Length.centimeters 3
+                , length = Length.meters (floorSpacing + floorThickness)
+                }
+            )
+        , Scene3d.cylinder
+            (Scene3d.Material.emissive
+                (Scene3d.Light.color Color.blue)
+                (Luminance.nits 1000)
+            )
+            (Cylinder3d.startingAt
+                (Point3d.meters maxExtent -maxExtent (floorSpacing * offset))
+                Direction3d.positiveZ
+                { radius = Length.centimeters 3
+                , length = Length.meters (floorSpacing + floorThickness)
+                }
+            )
+        , Scene3d.cylinder
+            (Scene3d.Material.emissive
+                (Scene3d.Light.color Color.green)
+                (Luminance.nits 1000)
+            )
+            (Cylinder3d.startingAt
+                (Point3d.meters -maxExtent maxExtent (floorSpacing * offset))
+                Direction3d.positiveZ
+                { radius = Length.centimeters 3
+                , length = Length.meters (floorSpacing + floorThickness)
+                }
+            )
         ]
 
 
@@ -2487,8 +2673,11 @@ viewBall assets selection dur =
         Ball_Pinball ->
             Scene3d.sphereWithShadow
                 (Scene3d.Material.metal
-                    { baseColor = Color.rgb 1 1 1
-                    , roughness = 0.9
+                    -- { baseColor = Color.rgb 1 1 1
+                    -- , roughness = 0.9
+                    -- }
+                    { baseColor = Color.rgb255 235 235 240
+                    , roughness = 0.04
                     }
                     |> Scene3d.Material.withAnisotropy
                         { strength = 0.8
@@ -2876,7 +3065,7 @@ view3d model game =
                                     (Angle.degrees 30)
                             )
             ]
-                ++ List.map (viewGoal game.assets game.goalParticles game.elapsedTime) game.previousGoals
+                ++ List.map (viewGoal game.assets game.elapsedTime) game.previousGoals
                 ++ game.floors
         }
 
@@ -2956,15 +3145,11 @@ viewGimble point =
         ]
 
 
-viewGoal : Assets -> Scene3d.Particles.Particles Physics.WorldCoordinates -> Duration -> ( PointFrame, Float, Duration ) -> Scene3d.Entity () Physics.WorldCoordinates
-viewGoal assets particles elapsedTime ( frame, hue, life ) =
+viewGoal : Assets -> Duration -> ( PointFrame, Float, Duration ) -> Scene3d.Entity () Physics.WorldCoordinates
+viewGoal assets elapsedTime ( frame, hue, life ) =
     let
         holeColor =
             Color.hsl hue 1.0 0.5
-
-        showParticles =
-            life
-                |> Quantity.lessThan goalLife
     in
     Scene3d.group
         [ Scene3d.mesh
@@ -2972,15 +3157,6 @@ viewGoal assets particles elapsedTime ( frame, hue, life ) =
             assets.goalRingMesh
             |> Scene3d.scaleAbout Point3d.origin (0.9 * (Duration.inSeconds life / Duration.inSeconds goalLife))
             |> Scene3d.placeIn frame
-        , if showParticles then
-            Scene3d.particles (Scene3d.Particles.glowing (Luminance.nits 50))
-                particles
-                { deltaTime = Duration.seconds (Duration.inSeconds elapsedTime / 100)
-                , effect = winParticles (Frame3d.originPoint frame)
-                }
-
-          else
-            Scene3d.nothing
         ]
 
 
@@ -2997,8 +3173,7 @@ wallPosX =
 
 wallNegX : Float -> Scene3d.Entity () Physics.WorldCoordinates
 wallNegX playerZ =
-    Scene3d.quadWithShadow
-        (Scene3d.Material.matte (Color.rgb 0.8 0.75 0.8))
+    Scene3d.quadWithShadow wallMaterial
         (Point3d.meters (-maxExtent - 0.01) (maxExtent + 0.01) (-60 + playerZ))
         (Point3d.meters (-maxExtent - 0.01) (-maxExtent - 0.01) (-60 + playerZ))
         (Point3d.meters (-maxExtent - 0.01) (-maxExtent - 0.01) (10 + playerZ))
@@ -3018,8 +3193,7 @@ wallPosY =
 
 wallNegY : Float -> Scene3d.Entity () Physics.WorldCoordinates
 wallNegY playerZ =
-    Scene3d.quadWithShadow
-        (Scene3d.Material.matte (Color.rgb 0.75 0.75 0.8))
+    Scene3d.quadWithShadow wallMaterial
         (Point3d.meters (-maxExtent - 0.01) (-maxExtent - 0.01) (-60 + playerZ))
         (Point3d.meters (maxExtent + 0.01) (-maxExtent - 0.01) (-60 + playerZ))
         (Point3d.meters (maxExtent + 0.01) (-maxExtent - 0.01) (10 + playerZ))
