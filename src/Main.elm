@@ -1265,7 +1265,6 @@ update msg model =
                                             |> Point3d.zCoordinate
                                             |> Length.inMeters
                                             |> floor
-                                            |> Debug.log "Final score"
                                 in
                                 ( { model
                                     | game =
